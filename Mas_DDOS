@@ -138,7 +138,8 @@ echo -e "${GREEN}${BOLD}══════════════════�
 echo -e "${GREEN}${BOLD}  MAS DDOS v14 — INSTALL COMPLETE${NC}"
 echo -e "${GREEN}${BOLD}══════════════════════════════════════${NC}"
 echo ""
-echo -e "  run:      ${CYAN}mas${NC}"
 echo -e "  update:   ${CYAN}mas --update${NC}"
 echo -e "  root tip: ${ORANGE}sudo mas${NC}  (SYN / ICMP / spoof / amp vectors)"
 echo ""
+sleep 1
+exec python3 "$INSTALL_DIR/mas_menu.py"
