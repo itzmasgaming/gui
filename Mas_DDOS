@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# ══════════════════════════════════════════════════════
+#  MAS DDOS v14 — AUTO INSTALLER
+#  bash <(curl -s https://raw.githubusercontent.com/itzmasgaming/gui/main/Mas)
+# ══════════════════════════════════════════════════════
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[0;33m'
+CYAN='\033[0;36m'; WHITE='\033[1;37m'; BOLD='\033[1m'; NC='\033[0m'
+
+RAW_BASE="https://raw.githubusercontent.com/itzmasgaming/gui/main"
+RAW_MENU="$RAW_BASE/mas_menu.py"
+RAW_ENGINE="$RAW_BASE/mas_ddos_v14.py"
+INSTALL_DIR="$HOME/.mas"
+BIN_LINK="/usr/local/bin/mas"
+
+banner() {
+cat << 'EOF'
+  ███╗   ███╗ █████╗ ███████╗
+  ████╗ ████║██╔══██╗██╔════╝
+  ██╔████╔██║███████║███████╗
+  ██║╚██╔╝██║██╔══██║╚════██║
+  ██║ ╚═╝ ██║██║  ██║███████║
+  ╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝  DDOS v14  INSTALLER
+EOF
+}
+
+log()  { echo -e "${CYAN}[*]${NC} $1"; }
+ok()   { echo -e "${GREEN}[✔]${NC} $1"; }
+warn() { echo -e "${ORANGE}[!]${NC} $1"; }
+die()  { echo -e "${RED}[✘]${NC} $1"; exit 1; }
+
+detect_pm() {
+    if   command -v apt-get &>/dev/null; then PM="apt"
+    elif command -v apt     &>/dev/null; then PM="apt"
+    elif command -v dnf     &>/dev/null; then PM="dnf"
+    elif command -v yum     &>/dev/null; then PM="yum"
+    elif command -v pacman  &>/dev/null; then PM="pacman"
+    elif command -v zypper  &>/dev/null; then PM="zypper"
+    elif command -v apk     &>/dev/null; then PM="apk"
+    else die "no supported package manager found"; fi
+    ok "package manager: $PM"
+}
+
+check_root() {
+    if [[ $EUID -eq 0 ]]; then SUDO=""; ok "running as root"
+    elif command -v sudo &>/dev/null; then SUDO="sudo"; ok "sudo available"
+    else die "not root and no sudo"; fi
+}
+
+ensure_python() {
+    if command -v python3 &>/dev/null; then
+        ok "python3: $(python3 --version 2>&1)"
+    else
+        log "installing python3..."
+        case "$PM" in
+            apt)    $SUDO apt-get update -qq && $SUDO apt-get install -y -qq python3 python3-pip ;;
+            dnf|yum) $SUDO $PM install -y python3 python3-pip ;;
+            pacman) $SUDO pacman -Sy --noconfirm --needed python python-pip ;;
+            zypper) $SUDO zypper install -y python3 python3-pip ;;
+            apk)    $SUDO apk add --no-cache python3 py3-pip ;;
+        esac
+        ok "python3 installed"
+    fi
+}
+
+ensure_psutil() {
+    python3 -c "import psutil" &>/dev/null && ok "psutil ok" || {
+        log "installing psutil..."
+        python3 -m pip install --quiet psutil 2>/dev/null || warn "psutil optional — skipping"
+    }
+}
+
+dl() {
+    local url="$1" dest="$2" name="$3"
+    log "downloading $name..."
+    if command -v curl &>/dev/null; then
+        curl -fsSL "$url" -o "$dest" || die "download failed: $name"
+    elif command -v wget &>/dev/null; then
+        wget -qO "$dest" "$url" || die "download failed: $name"
+    else
+        python3 -c "import urllib.request; urllib.request.urlretrieve('$url','$dest')" \
+            || die "no downloader available"
+    fi
+    ok "$name → $dest"
+}
+
+write_launcher() {
+    cat > "$INSTALL_DIR/mas" << LAUNCHER
+#!/usr/bin/env bash
+TOOL="$INSTALL_DIR/mas_menu.py"
+
+if [[ "\$1" == "--update" || "\$1" == "-u" ]]; then
+    echo "[*] updating..."
+    DL() {
+        if command -v curl &>/dev/null; then curl -fsSL "\$1" -o "\$2"
+        else wget -qO "\$2" "\$1"; fi
+    }
+    DL "$RAW_MENU"   "$INSTALL_DIR/mas_menu.py"   && echo "[✔] mas_menu.py updated"
+    DL "$RAW_ENGINE" "$INSTALL_DIR/mas_ddos_v14.py" && echo "[✔] mas_ddos_v14.py updated"
+    exit 0
+fi
+
+exec python3 "\$TOOL" "\$@"
+LAUNCHER
+    chmod +x "$INSTALL_DIR/mas"
+    ok "launcher written"
+}
+
+link_to_path() {
+    if [[ -w /usr/local/bin ]]; then
+        ln -sf "$INSTALL_DIR/mas" "$BIN_LINK" && ok "symlinked → $BIN_LINK  (run: mas)"
+    elif [[ -n "$SUDO" ]]; then
+        $SUDO ln -sf "$INSTALL_DIR/mas" "$BIN_LINK" && ok "symlinked → $BIN_LINK  (run: mas)"
+    else
+        grep -q "$INSTALL_DIR" "$HOME/.bashrc" 2>/dev/null || \
+            echo "export PATH=\"\$PATH:$INSTALL_DIR\"" >> "$HOME/.bashrc"
+        warn "added $INSTALL_DIR to PATH — run: source ~/.bashrc"
+    fi
+}
+
+# ── main ──────────────────────────────────────────────
+clear; banner; echo ""
+log "starting MAS DDOS v14 install..."
+echo ""
+
+check_root
+detect_pm
+ensure_python
+ensure_psutil
+mkdir -p "$INSTALL_DIR"
+dl "$RAW_MENU"   "$INSTALL_DIR/mas_menu.py"    "mas_menu.py"
+dl "$RAW_ENGINE" "$INSTALL_DIR/mas_ddos_v14.py" "mas_ddos_v14.py"
+write_launcher
+link_to_path
+
+echo ""
+echo -e "${GREEN}${BOLD}══════════════════════════════════════${NC}"
+echo -e "${GREEN}${BOLD}  MAS DDOS v14 — INSTALL COMPLETE${NC}"
+echo -e "${GREEN}${BOLD}══════════════════════════════════════${NC}"
+echo ""
+echo -e "  run:      ${CYAN}mas${NC}"
+echo -e "  update:   ${CYAN}mas --update${NC}"
+echo -e "  root tip: ${ORANGE}sudo mas${NC}  (SYN / ICMP / spoof / amp vectors)"
+echo ""
