@@ -270,14 +270,36 @@ def menu_l7():     _mode_menu(f"L7   ({len(_L7_MODES)} vectors)",    _L7_MODES, 
 def menu_mc():
     while True:
         banner()
-        section(f"MINECRAFT  ({len(_MC_MODES)} vectors + BOT SWARM)", MC)
-        opt(1, "BOT SWARM",    "full swarm — bots + UDP/SYN + wave + chat/skin/storm (GUI parity)", MC)
-        opt(2, "VECTOR MODES", f"{len(_MC_MODES)} protocol vectors — join/ping/drain/syn/legacy/blitz2", DG)
+        section("MINECRAFT  —  PROTOCOL VECTORS", MC)
+        for i, m in enumerate(_MC_MODES, 1):
+            opt(i, m.upper(), _MODE_DESC.get(m, ""), MC)
+        section("MINECRAFT  —  BOT SWARM", OR)
+        opt(len(_MC_MODES) + 1, "BOT SWARM",
+            "bots + UDP/SYN + wave + chat/skin/ver-cycle/storm (full GUI parity)", OR)
         opt(0, "Back", color=DG)
         c = ask("Select")
         if c in ("0", ""): return
-        if c == "1": menu_mc_swarm()
-        elif c == "2": _mode_menu(f"MC vectors ({len(_MC_MODES)})", _MC_MODES, MC)
+        try:
+            idx = int(c) - 1
+        except ValueError:
+            continue
+        swarm_idx = len(_MC_MODES)          # 0-based index of BOT SWARM option
+        if idx == swarm_idx:
+            menu_mc_swarm()
+        elif 0 <= idx < len(_MC_MODES):
+            mode = _MC_MODES[idx]
+            banner()
+            section(f"MC  ›  {mode.upper()}", MC)
+            print(f"\n  {DG}{_MODE_DESC.get(mode, '')}{R}")
+            ip, port = get_target()
+            if not ip: continue
+            threads  = get_threads()
+            duration = get_duration()
+            procs    = get_procs()
+            psz      = get_psz()
+            adaptive = get_adaptive()
+            run_mode(ip, port, mode, threads, duration, procs, psz, adaptive)
+            pause()
 
 
 # ── mc bot swarm (full GUI parity) ───────────────────────────────────────────
