@@ -9,6 +9,25 @@ import os, sys, signal, threading, time, socket, types, urllib.request
 
 _ENGINE_URL = "https://raw.githubusercontent.com/itzmasgaming/gui/main/mas_ddos_v15.py"
 
+# ── strip tkinter + GUI from engine code (headless VPS safe) ─────────────────
+def _patch_headless(code: str) -> str:
+    """Remove tkinter imports and replace with stubs so engine loads on VPS."""
+    replacements = [
+        # exact lines from v15
+        ("import threading, time, tkinter as tk",
+         "import threading, time\ntk = None"),
+        ("from tkinter import font as tkfont, ttk, filedialog, messagebox",
+         "tkfont = ttk = filedialog = messagebox = None"),
+        # v14 style (fallback)
+        ("import tkinter as tk",
+         "tk = None"),
+        ("from tkinter import",
+         "# from tkinter import"),
+    ]
+    for old, new in replacements:
+        code = code.replace(old, new)
+    return code
+
 # ── load engine from github into memory ──────────────────────────────────────
 def _load_engine():
     OR="\033[38;5;208m"; R="\033[0m"; RD="\033[0;31m"; GR="\033[0;32m"
@@ -17,8 +36,9 @@ def _load_engine():
         local = os.path.join(_here, name)
         if os.path.exists(local):
             print(f"  {GR}[✔]{R} engine: {local}")
+            code = _patch_headless(open(local).read())
             mod = types.ModuleType("mas_ddos_v15")
-            exec(compile(open(local).read(), local, "exec"), mod.__dict__)
+            exec(compile(code, local, "exec"), mod.__dict__)
             sys.modules["mas_ddos_v15"] = mod
             return mod
     print(f"  {OR}[*]{R} fetching engine from github...", end=" ", flush=True)
@@ -27,6 +47,7 @@ def _load_engine():
             code = r.read().decode()
         if "<html" in code[:200].lower():
             raise ValueError("got HTML — check repo / URL")
+        code = _patch_headless(code)
         mod = types.ModuleType("mas_ddos_v15")
         exec(compile(code, "mas_ddos_v15.py", "exec"), mod.__dict__)
         sys.modules["mas_ddos_v15"] = mod
