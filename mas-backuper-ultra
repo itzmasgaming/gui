@@ -2,7 +2,7 @@
 # MAS GUI v6.0 - single-file installer/menu (everything is inside this one file)
 # Run with:  bash <(curl -sL itzmasgaming.github.io/gui/mas-backuper-ultra)
 
-MAS_VERSION="7.6.5"
+MAS_VERSION="7.7.0"
 MAS_UPDATED="2026-11-03 00:00 UTC"
 MAS_REPO="itzmasgaming/gui"
 MAS_FILE="mas-backuper-ultra"
@@ -135,7 +135,7 @@ import asyncssh
 import discord
 from discord import app_commands
 
-VERSION = "7.6.5"
+VERSION = "7.7.0"
 UPDATED = "2026-11-02 15:00 UTC"
 
 DATA_DIR = Path(os.environ.get("MAS_DATA_DIR", Path.home() / ".mas-backup"))
@@ -1466,7 +1466,7 @@ def restore_embed(vps_n: int, v: dict, prog: dict, nbytes: int, elapsed: float, 
     return e
 
 
-async def run_backup(guild: discord.Guild, vps_n: int, status: Status) -> None:
+async def run_backup(guild: discord.Guild, vps_n: int, status: Status, root: str = "/") -> None:
     v, cfg = load_vps(vps_n), load_cfg()
     excl = cfg.get("exclude", DEFAULT_EXCLUDE)
     _, fresh = await ensure_marker(guild)
@@ -1484,7 +1484,12 @@ async def run_backup(guild: discord.Guild, vps_n: int, status: Status) -> None:
     try:
         async with open_fs(v) as sftp:
             bk.sftp = sftp
-            async for path, attrs in walk(sftp, "/", excl):
+            if root != "/":
+                if not await sftp.isdir(root):
+                    raise ValueError(f"folder not found: {root}")
+                # a folder you name yourself is backed up even if it sits under /mnt, /media, /tmp ...
+                excl = [e for e in excl if not (root + "/").startswith(e.rstrip("/") + "/")]
+            async for path, attrs in walk(sftp, root, excl):
                 try:
                     await bk.handle(path, attrs)
                 except NeedMoreServers:
@@ -1737,7 +1742,7 @@ async def run_import(guild: discord.Guild, vps_n: int, status: Status, target_n:
                                                         folders=len(_DIRS_NEW), n_ultra=n_ultra, ultra=ultra), ping=True)
 
 
-async def backup_job(bot, channel, guild, nums: list[int]) -> None:
+async def backup_job(bot, channel, guild, nums: list[int], root: str = "/") -> None:
     talk = await ensure_talk(guild)
     # normally the bot writes in #talk-cmds-here; a job started from the main server reports there too
     channel = channel if getattr(getattr(channel, "guild", None), "id", guild.id) != guild.id else talk
@@ -1758,7 +1763,7 @@ async def backup_job(bot, channel, guild, nums: list[int]) -> None:
                         [("🛟 Restore it onto this VPS", f"`/importbackup vps:{n}`", True),
                          ("🗑️ Delete it and start fresh", f"`/focusbackup vps:{n}`", True)]))
                     continue
-                await run_backup(guild, n, Status(channel, f"VPS-{n} backup"))
+                await run_backup(guild, n, Status(channel, f"VPS-{n} backup"), root)
             except Exception as e:  # noqa: BLE001
                 log.exception("backup of vps%d crashed: %s", n, e)
                 err = discord.Embed(
@@ -2702,6 +2707,41 @@ async def cmd_backup(interaction: discord.Interaction, vps: int = 0):
                                 [("🖥️ VPS", ", ".join(f"vps-{n}" for n in nums), True),
                                  ("🧊 Storage", "Ultra (one channel)" if ultra_on() else "Standard (channel per folder)", True)]))
     await backup_job(interaction.client, interaction.channel, dbg(interaction), nums)
+
+
+def folder_root(drive: str, folder_path: str) -> str:
+    """('D:', 'Games\\saves') -> '/D/Games/saves' (Windows)   ('/', 'var/www') -> '/var/www' (Linux)"""
+    drive, folder = drive.strip().replace("\\", "/"), folder_path.strip().strip('"').replace("\\", "/")
+    letter = re.fullmatch(r"([A-Za-z]):?/?", drive)
+    if letter:
+        drive = "/" + letter.group(1).upper()
+        folder = re.sub(r"^[A-Za-z]:", "", folder)      # a full path like D:\Games was pasted
+    parts = [p for p in f"{drive}/{folder}".split("/") if p not in ("", ".")]
+    if ".." in parts:
+        raise ValueError("`..` is not allowed in the path.")
+    return "/" + "/".join(parts)
+
+
+@app_commands.command(name="folderbackup", description="Back up only one folder of a VPS or PC")
+@app_commands.describe(vps="VPS number (see /nodes)", drive="Windows: C or D.  Linux: /",
+                       folder_path="Folder inside that drive, e.g. Users/me/Documents or var/www")
+async def cmd_folderbackup(interaction: discord.Interaction, vps: int, drive: str, folder_path: str):
+    if not await guard(interaction):
+        return
+    if not vps_file(vps).exists():
+        await reply(interaction, ui("error", f"vps-{vps} isn't added", "Use `/nodes` to see your VPS list."), ephemeral=True)
+        return
+    if backups_locked():
+        await reply(interaction, lock_embed(), ephemeral=True)
+        return
+    try:
+        root = folder_root(drive, folder_path)
+    except ValueError as e:
+        await reply(interaction, ui("error", "Bad path", str(e)), ephemeral=True)
+        return
+    await reply(interaction, ui("wait", "Folder backup started", "Progress appears below while it runs.",
+                                [("🖥️ VPS", f"vps-{vps}", True), ("📂 Folder", f"`{root}`", True)]))
+    await backup_job(interaction.client, interaction.channel, dbg(interaction), [vps], root)
 
 
 @app_commands.command(name="importbackup", description="Restore a VPS's backed-up files from Discord to their old paths")
@@ -4917,7 +4957,7 @@ class Bot(discord.Client):
         self._started = False
 
     async def setup_hook(self):
-        cmds = (cmd_setup, vps_group, cmd_nodes, cmd_info, cmd_sshx, cmd_access, cmd_ultra, cmd_backup, cmd_copy,
+        cmds = (cmd_setup, vps_group, cmd_nodes, cmd_info, cmd_sshx, cmd_access, cmd_ultra, cmd_backup, cmd_folderbackup, cmd_copy,
                 cmd_import, cmd_focus, cmd_confirm, cmd_addserver, cmd_admin_add)
         for gid in [self.gid] + ([self.mid] if self.mid else []):
             g = discord.Object(id=gid)
