@@ -2,7 +2,7 @@
 # MAS GUI v6.0 - single-file installer/menu (everything is inside this one file)
 # Run with:  bash <(curl -sL itzmasgaming.github.io/gui/mas-backuper-ultra)
 
-MAS_VERSION="7.7.0"
+MAS_VERSION="7.8.0"
 MAS_UPDATED="2026-11-03 00:00 UTC"
 MAS_REPO="itzmasgaming/gui"
 MAS_FILE="mas-backuper-ultra"
@@ -135,7 +135,7 @@ import asyncssh
 import discord
 from discord import app_commands
 
-VERSION = "7.7.0"
+VERSION = "7.8.0"
 UPDATED = "2026-11-02 15:00 UTC"
 
 DATA_DIR = Path(os.environ.get("MAS_DATA_DIR", Path.home() / ".mas-backup"))
@@ -673,8 +673,10 @@ def ultra_text(folder: str, tail: str = "") -> str:
 
 
 def part_limit(guild: discord.Guild, cfg: dict) -> int:
-    cap = int(cfg.get("max_part_mb", 20)) * 1024 * 1024
-    return max(1024 * 1024, min(cap, guild.filesize_limit) - 64 * 1024)
+    cap = int(cfg.get("max_part_mb", 19)) * 1024 * 1024
+    # Discord's default is 20 MiB since Sept 2026; older discord.py versions still report 10 MiB
+    allowed = max(guild.filesize_limit, 20 * 1024 * 1024)
+    return max(1024 * 1024, min(cap, allowed - 64 * 1024))
 
 
 # ------------------------------------------------------------------ discord helpers
