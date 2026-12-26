@@ -46,13 +46,25 @@ class WinSFTP(bot.LocalSFTP):
                         out.append(bot._Entry(e.name, st))
             return out
         return await asyncio.to_thread(scan)
-    def open(self, p, mode): return super().open(real(p), mode)
-    async def makedirs(self, p, exist_ok=True): await super().makedirs(real(p), exist_ok)
+    def open(self, p, mode):
+        if any(c in mode for c in "wax+"):
+            need_write()
+        return super().open(real(p), mode)
     async def isdir(self, p): return await super().isdir(real(p))
-    async def posix_rename(self, a, b): await super().posix_rename(real(a), real(b))
-    async def chmod(self, p, m): await super().chmod(real(p), m)
-    async def utime(self, p, t): await super().utime(real(p), t)
-    async def remove(self, p): await super().remove(real(p))
+    async def makedirs(self, p, exist_ok=True):
+        need_write(); await super().makedirs(real(p), exist_ok)
+    async def posix_rename(self, a, b):
+        need_write(); await super().posix_rename(real(a), real(b))
+    async def chmod(self, p, m):
+        need_write(); await super().chmod(real(p), m)
+    async def utime(self, p, t):
+        need_write(); await super().utime(real(p), t)
+    async def remove(self, p):
+        need_write(); await super().remove(real(p))
+
+def need_write():
+    if not bot.load_cfg().get("win_write", False):
+        raise PermissionError("PC is read-only. Turn on full access in the Windows menu (option 9).")
 
 original_walk = bot.walk
 
@@ -99,6 +111,11 @@ if __name__ == "__main__":
         cfg["win_roots"] = [x for x in os.environ["MAS_ROOTS"].split("|") if x]
         bot.save_cfg(cfg)
         sys.exit(0)
+    if sys.argv[1:2] == ["access"]:
+        cfg = bot.load_cfg()
+        cfg["win_write"] = sys.argv[2] == "full"
+        bot.save_cfg(cfg)
+        sys.exit(0)
     sys.exit(bot.main())
 '@
 
@@ -113,6 +130,7 @@ function Header($t) {
     Say '                 ItzMASGaming' Yellow
     Say '+--------------------------------------------+' Red
     if (Running) { Say 'Bot: running' Green } else { Say 'Bot: stopped' Red }
+    if (Full-Access) { Say 'PC access: FULL (restore can write files)' Yellow } else { Say 'PC access: read-only' Green }
     Write-Host
 }
 
@@ -122,6 +140,10 @@ function Running {
     return [bool]($p -and $p.ProcessName -like 'python*')
 }
 function Run-Bot { & $Py $Win @args }
+function Full-Access {
+    $c = Join-Path $Data 'config.json'
+    return (Test-Path $c) -and [bool](Select-String -Path $c -Pattern '"win_write": *true' -Quiet)
+}
 function Has-Setup {
     $c = Join-Path $Data 'config.json'
     return (Test-Path $c) -and [bool](Select-String -Path $c -Pattern '"guild_id"' -Quiet)
@@ -293,6 +315,7 @@ function Auto-Backup {
         Say '6) Stop bot'
         Say '7) Update bot'
         Say '8) Ultra Storage on/off'
+        Say '9) PC access: read-only / full'
         Say '0) Back'
         switch (Read-Host '  Select an option') {
             '1' { Setup-Discord; Pause_ }
@@ -303,6 +326,16 @@ function Auto-Backup {
             '6' { Stop-Bot; Say 'Bot stopped.'; Pause_ }
             '7' { if (Ensure-Env) { $was = Running; Stop-Bot; try { Get-BotCode; Say 'Updated.' Green } catch { Say "$_" Red }; if ($was) { Start-Bot } }; Pause_ }
             '8' { if (Ensure-Env) { Say 'Ultra Storage is now:'; Run-Bot ultra toggle }; Pause_ }
+            '9' {
+                if (Ensure-Env) {
+                    if (Full-Access) { Run-Bot access read; Say 'Now read-only.' Green }
+                    else {
+                        Say 'Full access lets a restore create, overwrite and replace files on this PC.' Yellow
+                        if ((Read-Host '  Type YES to allow') -ceq 'YES') { Run-Bot access full; Say 'Full access is on.' Yellow }
+                    }
+                }
+                Pause_
+            }
             '0' { return }
         }
     }
