@@ -57,7 +57,7 @@ class WinSFTP(bot.LocalSFTP):
 original_walk = bot.walk
 
 async def walk(sftp, root, excl):
-    if not isinstance(sftp, WinSFTP):
+    if root != "/" or not isinstance(sftp, WinSFTP):
         async for item in original_walk(sftp, root, excl):
             yield item
         return
