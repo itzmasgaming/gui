@@ -1381,6 +1381,22 @@ __MAS_EOF__
 ulimit -n 4096 2>/dev/null || true
 .venv/bin/python -c "import customtkinter, socks" 2>/dev/null || .venv/bin/python -m pip install --quiet --disable-pip-version-check 'customtkinter>=5.2.0' 'PySocks>=1.7.1'
 
+read -rp "Proxy list link (Enter = use current proxys.txt): " link || link=""
+if [ -n "$link" ]; then
+  if [[ $link =~ docs\.google\.com/document/d/([A-Za-z0-9_-]+) ]]; then
+    link="https://docs.google.com/document/d/${BASH_REMATCH[1]}/export?format=txt"
+  elif [[ $link =~ drive\.google\.com/.*(/d/|[?\&]id=)([A-Za-z0-9_-]+) ]]; then
+    link="https://drive.usercontent.google.com/download?id=${BASH_REMATCH[2]}&export=download&confirm=t"
+  fi
+  if curl -fsSL --max-time 60 "$link" -o proxys.tmp && ! head -c 500 proxys.tmp | grep -qiE '<html|<!doctype'; then
+    sed 's/^\xEF\xBB\xBF//; s/\r$//' proxys.tmp > proxys.txt
+    echo "Loaded $(grep -c . proxys.txt) lines"
+  else
+    rm -f proxys.tmp; echo "Link failed. Set Drive sharing to 'Anyone with the link'."; exit 1
+  fi
+  rm -f proxys.tmp
+fi
+
 echo "Files + proxys.txt: $DIR"
 choice=2
 if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
