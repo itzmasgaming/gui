@@ -1592,12 +1592,38 @@ async def run_check():
         subs.clear()
         running = False
 
+owner_id = 0
+
+def save_owner(uid):
+    global owner_id
+    owner_id = uid
+    with open("owner.txt", "w") as f:
+        f.write(str(uid))
+
+class OwnerTree(app_commands.CommandTree):
+    async def interaction_check(self, i):
+        if i.user.id == owner_id:
+            return True
+        await i.response.send_message("Only the bot owner can use this.", ephemeral=True)
+        return False
+
 class Bot(discord.Client):
     async def setup_hook(self):
         await tree.sync()
 
+    async def on_ready(self):
+        try:
+            user = await self.fetch_user(owner_id)
+        except discord.NotFound:
+            print("No Discord user has that ID. Start the bot again and retype it.")
+            if os.path.exists("owner.txt"):
+                os.remove("owner.txt")
+            await self.close()
+            return
+        print(f"Bot online. Owner: {user} ({owner_id})")
+
 client = Bot(intents=discord.Intents.default())
-tree = app_commands.CommandTree(client)
+tree = OwnerTree(client)
 task = None
 
 async def subscribe(i, kind, size):
@@ -1615,7 +1641,6 @@ async def subscribe(i, kind, size):
 
 def admin(name, text):
     def wrap(func):
-        func = app_commands.default_permissions(manage_guild=True)(func)
         func = app_commands.guild_only()(func)
         return tree.command(name=name, description=text)(func)
     return wrap
@@ -1646,11 +1671,35 @@ async def stop_check(i: discord.Interaction):
     stop.set()
     await i.response.send_message("Stopping.")
 
+@admin("set-owner", "Give bot control to another user")
+async def set_owner(i: discord.Interaction, user: discord.User):
+    if user.bot:
+        await i.response.send_message("The owner cannot be a bot.", ephemeral=True)
+        return
+    save_owner(user.id)
+    await i.response.send_message(f"New owner: {user.mention}. You no longer have access.", ephemeral=True)
+
+@admin("help", "Show all commands")
+async def help_cmd(i: discord.Interaction):
+    cmds = tree.get_commands()
+    text = "\n".join(f"/{c.name} - {c.description}" for c in cmds)
+    await i.response.send_message(f"**{len(cmds)} commands**\n{text}", ephemeral=True)
+
 token = os.environ.get("DISCORD_TOKEN", "")
 if not token and os.path.exists("token.txt"):
     token = open("token.txt").read().strip()
 if not token:
     token = getpass.getpass("Bot token (hidden): ").strip()
+if os.path.exists("owner.txt"):
+    saved = open("owner.txt").read().strip()
+    if saved.isdecimal():
+        owner_id = int(saved)
+while not owner_id:
+    entered = input("Owner Discord user ID: ").strip()
+    if entered.isdecimal() and 17 <= len(entered) <= 20:
+        save_owner(int(entered))
+    else:
+        print("A user ID is 17 to 20 digits.")
 try:
     client.run(token)
 except discord.LoginFailure:
@@ -1745,6 +1794,7 @@ while true; do
                           13) Upload results
                            14) Remove dead ones fast (do this first for big lists)
                           15) Discord bot
+                          16) Change bot owner ID
   0) Exit
  Zip: $DIR/results.zip
 MENU
@@ -1767,6 +1817,9 @@ MENU
           cp proxys.txt proxys.backup.txt; mv alive.txt proxys.txt; echo "Done. Old list: proxys.backup.txt"
         else echo "Nothing alive, list unchanged"; fi ;;
     15) apply; .venv/bin/python bot.py || true ;;
+    16) read -rp "New owner user ID: " id
+        if [[ $id =~ ^[0-9]{17,20}$ ]]; then echo "$id" > owner.txt; echo "Owner changed"
+        else echo "Invalid, nothing changed"; fi ;;
     0) break ;;
   esac
 done
