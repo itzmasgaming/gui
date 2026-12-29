@@ -1635,7 +1635,7 @@ class Bot(discord.Client):
                 os.remove("owner.txt")
             await self.close()
             return
-        print(f"Bot online. Owner: {user} ({owner_id})")
+        print(f"Bot online (menu version). Owner: {user} ({owner_id})")
 
 client = Bot(intents=discord.Intents.default())
 tree = OwnerTree(client)
@@ -1693,19 +1693,29 @@ async def stop_check(i: discord.Interaction):
     stop.set()
     await i.response.send_message("Stopping.")
 
-@admin("start-checking", "Start checking proxys.txt")
-@app_commands.describe(type="How to check the proxies")
-@app_commands.choices(type=[app_commands.Choice(name=n, value=v) for n, v in (
-    ("AIO (try every type)", "aio"), ("PORT-AIO (also find ports)", "port-aio"),
-    ("HTTP", "http"), ("HTTPS", "https"), ("SOCKS4", "socks4"), ("SOCKS5", "socks5"))])
-async def start_checking(i: discord.Interaction, type: str):
+class TypeMenu(discord.ui.View):
+    @discord.ui.select(placeholder="Pick check type", options=[
+        discord.SelectOption(label=n, value=v) for n, v in (
+            ("1) HTTP", "http"), ("2) HTTPS", "https"), ("3) SOCKS4", "socks4"),
+            ("4) SOCKS5", "socks5"), ("5) AIO (try every type)", "aio"),
+            ("6) PORT-AIO (also find ports)", "port-aio"))])
+    async def picked(self, i: discord.Interaction, select: discord.ui.Select):
+        if i.user.id != owner_id:
+            await i.response.send_message("Only the bot owner can use this.", ephemeral=True)
+            return
+        kind = select.values[0]
+        new = start(kind)
+        starters[i.channel.id] = i.channel
+        self.stop()
+        await i.response.edit_message(view=None, content=f"{kind.upper()} check started." if new else
+            f"A {mode.upper()} check is already running. Use /stop-check first.")
+
+@admin("start-checking", "Pick a type and check proxys.txt")
+async def start_checking(i: discord.Interaction):
     if not os.path.exists(pc.INPUT_FILE):
         await i.response.send_message("proxys.txt is missing.")
         return
-    new = start(type)
-    starters[i.channel.id] = i.channel
-    await i.response.send_message(f"{type.upper()} check started." if new else
-                                  f"A {mode.upper()} check is already running. Use /stop-check first.")
+    await i.response.send_message("How do you want to check?", view=TypeMenu())
 
 @admin("list-proxy", "Show total, checked and not checked")
 async def list_proxy(i: discord.Interaction):
