@@ -22,7 +22,7 @@ cat > 'gui.py' <<'__MAS_EOF__'
 #  This notice MUST be kept in all copies. See LICENSE.md
 # ==============================================================
 
-import os, re, sys, time, socket, base64, threading, queue
+import os, re, sys, time, socket, base64, threading, queue, ssl
 import urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -90,8 +90,33 @@ SCHEME_COLORS = {
 #  ENGINE (same logic as CLI, but posts events to a queue)
 # ═════════════════════════════════════════════════════════════════════════════
 
+PORT_LIST = [
+    # requested ports
+    8080, 999, 80, 666, 6666, 8888, 8443, 443, 22, 2022, 2020, 1111, 25565, 20, 88,
+    # 20 more, most common in a list of working proxies
+    4145, 1080, 8082, 3128, 6081, 8181, 10808, 6000, 8090, 8097,
+    82, 83, 9050, 10800, 1090, 7890, 8085, 3125, 9052, 7777,
+]
+
+def expand_ports(text):
+    out = []
+    for line in text.splitlines():
+        line = re.sub(r"\s*\((?:HTTPS?|SOCKS[45])\)$", "", line.strip(), flags=re.I)
+        if re.match(r"^(?:\w+://)?(?:[^@/\s]+@)?(?:\d{1,3}\.){3}\d{1,3}/?$", line):
+            out += [f"{line.rstrip('/')}:{p}" for p in PORT_LIST]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+def port_open(pt):
+    try:
+        with socket.create_connection((pt[2], pt[3]), timeout=2):
+            return True
+    except (OSError, OverflowError):
+        return False
+
 def normalise(raw_line, force_scheme=None):
-    line = raw_line.strip()
+    line = re.sub(r"\s*\((?:HTTPS?|SOCKS[45])\)$", "", raw_line.strip(), flags=re.I)
     if not line or line.startswith("#"):
         return None
     m = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(.+)$", line)
@@ -151,11 +176,12 @@ def attempt_socks(host, port, user, password, stype):
     if not HAS_SOCKS:
         return False, 0.0, "PySocks missing", False
     s = socks.socksocket()
-    s.set_proxy(stype, host, port, username=user, password=password)
+    s.set_proxy(stype, host, port, username=user, password=password, rdns=(stype != socks.SOCKS4))
     s.settimeout(TIMEOUT)
     start = time.time()
     try:
         s.connect((TEST_HOST, TEST_PORT))
+        s = ssl.create_default_context().wrap_socket(s, server_hostname=TEST_HOST)
         s.close()
         return True, time.time()-start, "OK", False
     except socks.GeneralProxyError as e:
@@ -238,7 +264,9 @@ def run_check(proxies, mode, threads, retries, verify_delay, evt_q):
     def _worker(pt):
         if STOP.is_set():
             return None
-        if mode == "aio":
+        if mode == "port-aio" and not port_open(pt):
+            return ("aio", pt, None, 0.0, 0.0, 0, 0)
+        if mode in ("aio", "port-aio"):
             return ("aio", *aio_check(pt, retries, verify_delay, evt_q, lock))
         return ("std", *check(pt, retries, verify_delay, evt_q, lock))
 
@@ -293,7 +321,7 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME}  {APP_VERSION}  —  {AUTHOR}")
-        self.geometry("1100x720")
+        self.geometry("1100x800")
         self.minsize(900, 600)
         self.configure(fg_color=BG_DEEP)
         self._running   = False
@@ -380,6 +408,10 @@ class App(ctk.CTk):
         self._slider_row(sb, 14, "Retries",      self._retries_var, 0, 5,   True)
         self._slider_row(sb, 16, "Verify delay", self._verify_var,  0, 5.0, False)
         self._slider_row(sb, 17, "Timeout (s)",  self._timeout_var, 3, 30,  True)
+        self._ports_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(sb, text="PORT-AIO (add ports)", variable=self._ports_var,
+                        font=ctk.CTkFont("Consolas", 11), text_color=DIM).grid(
+            row=19, column=0, sticky="w", padx=24, pady=(0,8))
         ctk.CTkCheckBox(sb, text="Double verify", variable=self._double_var,
                         font=ctk.CTkFont("Consolas", 11), text_color=DIM,
                         fg_color=ACCENT, hover_color=ACCENT2,
@@ -393,7 +425,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont("Consolas", 13, "bold"),
             text_color="#ffffff", corner_radius=10,
             command=self._toggle)
-        self._run_btn.grid(row=19, column=0, sticky="ew", padx=16, pady=(4,4))
+        self._run_btn.grid(row=20, column=0, sticky="ew", padx=16, pady=(4,4))
 
         self._stop_btn = ctk.CTkButton(
             sb, text="■  STOP", height=32,
@@ -401,7 +433,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont("Consolas", 11),
             text_color=DIM, corner_radius=10,
             command=self._stop, state="disabled")
-        self._stop_btn.grid(row=20, column=0, sticky="ew", padx=16, pady=(0,8))
+        self._stop_btn.grid(row=21, column=0, sticky="ew", padx=16, pady=(0,8))
 
         # footer
         ctk.CTkLabel(sb, text=_notice().split("|")[0].strip(),
@@ -558,23 +590,16 @@ class App(ctk.CTk):
         else:             self._start()
 
     def _start(self):
-        paste = self._paste_box.get("1.0", "end").strip()
-        if paste:
-            try:
-                proxies = load_proxies(paste, force_scheme=(
-                    None if self._mode_var.get()=="aio" else self._mode_var.get()),
-                    from_text=True)
-            except Exception as e:
-                messagebox.showerror("Error", str(e)); return
-        else:
-            path = self._file_var.get()
-            if not Path(path).exists():
-                messagebox.showerror("Error", f"File not found:\n{path}"); return
-            try:
-                proxies = load_proxies(path, force_scheme=(
-                    None if self._mode_var.get()=="aio" else self._mode_var.get()))
-            except Exception as e:
-                messagebox.showerror("Error", str(e)); return
+        text = self._paste_box.get("1.0", "end").strip()
+        mode = "port-aio" if self._ports_var.get() else self._mode_var.get()
+        try:
+            if not text:
+                text = Path(self._file_var.get()).read_text(encoding="utf-8", errors="ignore")
+            if mode == "port-aio":
+                text = expand_ports(text)
+            proxies = load_proxies(text, None if mode in ("aio", "port-aio") else mode, from_text=True)
+        except Exception as e:
+            messagebox.showerror("Error", str(e)); return
 
         if not proxies:
             messagebox.showwarning("Empty", "No valid proxies found."); return
@@ -605,7 +630,7 @@ class App(ctk.CTk):
 
         self._thread = threading.Thread(
             target=run_check,
-            args=(proxies, self._mode_var.get(),
+            args=(proxies, mode,
                   int(self._threads_var.get()),
                   int(self._retries_var.get()),
                   float(self._verify_var.get()) if self._double_var.get() else None,
@@ -803,6 +828,7 @@ import re
 import sys
 import time
 import socket
+import ssl
 import base64
 import threading
 import urllib.request
@@ -864,6 +890,7 @@ MODES = {
     "3": ("SOCKS4", "socks4"),
     "4": ("SOCKS5", "socks5"),
     "5": ("AIO",    "aio"),
+    "6": ("PORT-AIO", "port-aio"),
 }
 
 def print_banner():
@@ -880,6 +907,7 @@ def print_menu():
         "3": (YELLOW,  "SOCKS4 ", "SOCKS4 proxy  (requires PySocks)"),
         "4": (MAGENTA, "SOCKS5 ", "SOCKS5 proxy  (requires PySocks)"),
         "5": (BLUE,    "AIO    ", "All-In-One — auto-detect type, shows ip:port (TYPE)"),
+        "6": (GREEN,   "PORT-AIO", "AIO + tries common ports on IPs with no port"),
     }
     for key, (color, label, desc) in labels.items():
         print(f"  {GRAY}[{RESET}{color}{key}{RESET}{GRAY}]{RESET}  {color}{label}{RESET}  {GRAY}{desc}{RESET}")
@@ -893,19 +921,24 @@ def pick_mode():
             name, key = MODES[raw]
             print(f"\n  {GREEN}✓{RESET}  Mode: {BOLD}{name}{RESET}\n")
             return key
-        print(f"  {RED}Invalid choice. Enter 1-5.{RESET}")
+        print(f"  {RED}Invalid choice. Enter 1-6.{RESET}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
 #  PROXY PARSING
 # ════════════════════════════════════════════════════════════════════════════
 
+def strip_type(raw_line):
+    """Removes a trailing label such as ' (SOCKS5)'."""
+    return re.sub(r"\s*\((?:HTTPS?|SOCKS[45])\)$", "", raw_line.strip(), flags=re.I)
+
+
 def normalise(raw_line, force_scheme=None):
     """
     Returns (display_str, scheme, host, port, user, password).
     force_scheme overrides whatever scheme is in the line.
     """
-    line = raw_line.strip()
+    line = strip_type(raw_line)
     if not line or line.startswith("#"):
         return None
 
@@ -999,11 +1032,13 @@ def attempt_socks(host, port, user, password, socks_type):
         socks_type,
         host, port,
         username=user, password=password,
+        rdns=(socks_type != socks.SOCKS4),
     )
     s.settimeout(TIMEOUT)
     start = time.time()
     try:
         s.connect((TEST_HOST, TEST_PORT))
+        s = ssl.create_default_context().wrap_socket(s, server_hostname=TEST_HOST)
         elapsed = time.time() - start
         s.close()
         return True, elapsed, "OK", False
@@ -1100,6 +1135,67 @@ def aio_check(raw_tuple):
             return t, scheme, s1, s2, t1, t2
 
     return raw_tuple, None, 0.0, 0.0, 0, 0
+
+
+# ════════════════════════════════════════════════════════════════════════════
+#  PORT-AIO — add common ports to IPs that have none
+# ════════════════════════════════════════════════════════════════════════════
+
+PORT_LIST = [
+    # requested ports
+    8080, 999, 80, 666, 6666, 8888, 8443, 443, 22, 2022, 2020, 1111, 25565, 20, 88,
+    # 20 more, most common in a list of working proxies
+    4145, 1080, 8082, 3128, 6081, 8181, 10808, 6000, 8090, 8097,
+    82, 83, 9050, 10800, 1090, 7890, 8085, 3125, 9052, 7777,
+]
+OPEN_TIMEOUT = 2
+
+BARE_IP = re.compile(
+    r"^(?:[a-zA-Z0-9+.-]+://)?(?:[^@/\s]+@)?(?:\d{1,3}\.){3}\d{1,3}/?$")
+
+
+def load_port_aio(path):
+    """Lines with a port stay as they are. Lines without one get every PORT_LIST port."""
+    proxies, seen, bare_count = [], set(), 0
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for raw in f:
+                line = strip_type(raw)
+                if not line or line.startswith("#"):
+                    continue
+                if BARE_IP.match(line):
+                    bare_count += 1
+                    candidates = [f"{line.rstrip('/')}:{p}" for p in PORT_LIST]
+                else:
+                    candidates = [line]
+                for c in candidates:
+                    result = normalise(c)
+                    if result and result[0] not in seen:
+                        seen.add(result[0])
+                        proxies.append(result)
+    except FileNotFoundError:
+        print(f"{RED}[!] {path} not found.{RESET}")
+        sys.exit(1)
+    print(f"  {bare_count} IPs without a port  |  {len(proxies)} ip:port pairs to test")
+    return proxies
+
+
+def port_is_open(pt):
+    try:
+        with socket.create_connection((pt[2], pt[3]), timeout=OPEN_TIMEOUT):
+            return True
+    except (OSError, OverflowError):
+        return False
+
+
+def filter_open(proxies):
+    """Quick TCP test so the slow 4-type check only runs on open ports."""
+    print(f"  Step 1: finding open ports...")
+    with ThreadPoolExecutor(max_workers=THREADS) as pool:
+        flags = list(pool.map(port_is_open, proxies))
+    alive = [p for p, ok in zip(proxies, flags) if ok]
+    print(f"  {len(alive)} open  |  {len(proxies) - len(alive)} closed\n  Step 2: checking proxy types...\n")
+    return alive
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1281,8 +1377,11 @@ def main():
     mode = pick_mode()
 
     # load proxies — for AIO load raw (http as default scheme), others force scheme
-    force = None if mode == "aio" else mode
-    proxies = load_proxies(INPUT_FILE, force_scheme=force)
+    if mode == "port-aio":
+        proxies = load_port_aio(INPUT_FILE)
+    else:
+        force = None if mode == "aio" else mode
+        proxies = load_proxies(INPUT_FILE, force_scheme=force)
 
     if not proxies:
         print(f"{RED}  [!] {INPUT_FILE} is empty.{RESET}")
@@ -1290,11 +1389,14 @@ def main():
 
     mode_labels = {
         "http": "HTTP", "https": "HTTPS",
-        "socks4": "SOCKS4", "socks5": "SOCKS5", "aio": "AIO",
+        "socks4": "SOCKS4", "socks5": "SOCKS5", "aio": "AIO", "port-aio": "PORT-AIO",
     }
     label = mode_labels[mode]
 
-    if mode == "aio":
+    if mode == "port-aio":
+        proxies = filter_open(proxies)
+
+    if mode in ("aio", "port-aio"):
         working, bad, summary = run_aio(proxies)
         print_summary(summary, len(working), len(bad))
     else:
@@ -1379,7 +1481,7 @@ __MAS_EOF__
 
 [ -x .venv/bin/python ] || python3 -m venv .venv
 ulimit -n 4096 2>/dev/null || true
-.venv/bin/python -c "import customtkinter, socks" 2>/dev/null || .venv/bin/python -m pip install --quiet --disable-pip-version-check 'customtkinter>=5.2.0' 'PySocks>=1.7.1'
+.venv/bin/python -c "import customtkinter, socks, discord" 2>/dev/null || .venv/bin/python -m pip install --quiet --disable-pip-version-check 'customtkinter>=5.2.0' 'PySocks>=1.7.1' 'discord.py>=2.4'
 
 cat > prefilter.py <<'__MAS_EOF__'
 # Fast pre-filter: drop proxies whose port does not even open
@@ -1391,7 +1493,10 @@ total = alive = 0
 async def worker(lines, out, dead):
     global total, alive
     for line in lines:                      # shared iterator, so the file is streamed
-        line = line.strip()
+        line = re.sub(r"\s*\((?:HTTPS?|SOCKS[45])\)$", "", line.strip(), flags=re.I)
+        if re.match(r"^(?:\w+://)?(?:[^@/\s]+@)?(?:\d{1,3}\.){3}\d{1,3}/?$", line):
+            out.write(line + "\n")           # no port: keep it for PORT-AIO
+            continue
         m = re.search(r"(?:^|@|//)([^@/\s]+):(\d{1,5})$", line)
         if not m:
             continue
@@ -1413,6 +1518,151 @@ async def main():
     print(f"\rtested {total}  alive {alive}")
 
 asyncio.run(main())
+__MAS_EOF__
+
+cat > bot.py <<'__MAS_EOF__'
+# Discord bot for MAS Proxy Checker
+import asyncio, getpass, importlib.util, io, os, threading
+from concurrent.futures import ThreadPoolExecutor
+import discord
+from discord import app_commands
+
+spec = importlib.util.spec_from_file_location("pc", "proxy-checker.py")
+pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
+
+results = {"working": [], "dead": []}
+subs = []                      # [channel, kind, batch size, position]
+running = False
+stop = threading.Event()
+
+def check_one(pt):
+    if stop.is_set():
+        return
+    if pc.port_is_open(pt):
+        found, scheme, *_ = pc.aio_check(pt)
+        if scheme:
+            results["working"].append(pc.aio_line(found, scheme)); return
+    results["dead"].append(pc.proxy_bare(pt))
+
+def run_all(proxies):
+    with ThreadPoolExecutor(pc.THREADS) as pool:
+        list(pool.map(check_one, proxies))
+    for kind, path in (("working", pc.WORKING_FILE), ("dead", pc.BAD_FILE)):
+        with open(path, "w") as f:
+            f.write("".join(x + "\n" for x in results[kind]))
+
+async def send(channel, kind, lines):
+    title = f"**{len(lines)} {'working' if kind == 'working' else 'not working'}**"
+    body = "\n".join(lines)
+    if len(body) < 1800:
+        await channel.send(f"{title}\n```\n{body}\n```")
+    else:
+        await channel.send(title, file=discord.File(io.BytesIO(body.encode()), f"{kind}.txt"))
+
+async def flush(done):
+    for sub in subs[:]:
+        channel, kind, size, _ = sub
+        try:
+            while True:
+                new = results[kind][sub[3]:]
+                if not new or (len(new) < size and not done):
+                    break
+                part = new[:size if size > 1 else 500]
+                await send(channel, kind, part)
+                sub[3] += len(part)
+        except discord.HTTPException as e:
+            print("Cannot post in channel:", e)
+            subs.remove(sub)
+
+async def run_check():
+    global running
+    try:
+        proxies = await asyncio.to_thread(pc.load_port_aio, pc.INPUT_FILE)
+        job = asyncio.create_task(asyncio.to_thread(run_all, proxies))
+        while not job.done():
+            await asyncio.sleep(3)
+            await flush(False)
+        await job
+        await flush(True)
+        for channel in {s[0] for s in subs}:
+            await channel.send(f"Check finished: {len(results['working'])} working, {len(results['dead'])} not working.")
+    except BaseException as e:      # load_port_aio exits if the file is missing
+        print("Check failed:", repr(e))
+    finally:
+        subs.clear()
+        running = False
+
+class Bot(discord.Client):
+    async def setup_hook(self):
+        await tree.sync()
+
+client = Bot(intents=discord.Intents.default())
+tree = app_commands.CommandTree(client)
+task = None
+
+async def subscribe(i, kind, size):
+    global running, task
+    subs[:] = [s for s in subs if not (s[0].id == i.channel.id and s[1] == kind)]
+    if not running:
+        running = True
+        stop.clear()
+        for v in results.values():
+            v.clear()
+        task = asyncio.create_task(run_check())
+    subs.append([i.channel, kind, size, 0])
+    every = "in real time" if size == 1 else f"every {size}"
+    await i.response.send_message(f"I will post {kind} proxies here {every}.")
+
+def admin(name, text):
+    def wrap(func):
+        func = app_commands.default_permissions(manage_guild=True)(func)
+        func = app_commands.guild_only()(func)
+        return tree.command(name=name, description=text)(func)
+    return wrap
+
+def choices(*n):
+    return [app_commands.Choice(name="real time" if x == 1 else f"every {x}", value=x) for x in n]
+
+@admin("working-proxy", "Post working proxies in batches")
+@app_commands.choices(every=choices(10, 100, 1))
+async def working(i: discord.Interaction, every: int = 100):
+    await subscribe(i, "working", every)
+
+@admin("not-working-proxy", "Post not working proxies in batches")
+@app_commands.choices(every=choices(100, 10000, 1))
+async def not_working(i: discord.Interaction, every: int = 10000):
+    await subscribe(i, "dead", every)
+
+@admin("inrealtimeworking", "Post working proxies in real time")
+async def live_working(i: discord.Interaction):
+    await subscribe(i, "working", 1)
+
+@admin("inrealtimenotworking", "Post not working proxies in real time")
+async def live_dead(i: discord.Interaction):
+    await subscribe(i, "dead", 1)
+
+@admin("stop-check", "Stop the running check")
+async def stop_check(i: discord.Interaction):
+    stop.set()
+    await i.response.send_message("Stopping.")
+
+token = os.environ.get("DISCORD_TOKEN", "")
+if not token and os.path.exists("token.txt"):
+    token = open("token.txt").read().strip()
+if not token:
+    token = getpass.getpass("Bot token (hidden): ").strip()
+try:
+    client.run(token)
+except discord.LoginFailure:
+    if os.path.exists("token.txt"):
+        os.remove("token.txt")
+    print("Wrong token, try again.")
+else:
+    pass
+finally:
+    if client.user:
+        with open(os.open("token.txt", os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            f.write(token)
 __MAS_EOF__
 
 cat > zipit.py <<'__MAS_EOF__'
@@ -1494,6 +1744,7 @@ while true; do
  6) Preset: Careful       12) Show working proxies
                           13) Upload results
                            14) Remove dead ones fast (do this first for big lists)
+                          15) Discord bot
   0) Exit
  Zip: $DIR/results.zip
 MENU
@@ -1515,6 +1766,7 @@ MENU
     14) if .venv/bin/python prefilter.py && [ -s alive.txt ]; then
           cp proxys.txt proxys.backup.txt; mv alive.txt proxys.txt; echo "Done. Old list: proxys.backup.txt"
         else echo "Nothing alive, list unchanged"; fi ;;
+    15) apply; .venv/bin/python bot.py || true ;;
     0) break ;;
   esac
 done
