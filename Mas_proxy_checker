@@ -1536,14 +1536,23 @@ running = False
 total = 0
 starters = {}                  # channels told when a /start-checking run ends
 stop = threading.Event()
+mode = "port-aio"
+
+def load():
+    if mode == "port-aio":
+        return pc.load_port_aio(pc.INPUT_FILE)
+    return pc.load_proxies(pc.INPUT_FILE, force_scheme=None if mode == "aio" else mode)
 
 def check_one(pt):
     if stop.is_set():
         return
-    if pc.port_is_open(pt):
-        found, scheme, *_ = pc.aio_check(pt)
-        if scheme:
-            results["working"].append(pc.aio_line(found, scheme)); return
+    if mode in ("aio", "port-aio"):
+        if mode == "aio" or pc.port_is_open(pt):
+            found, scheme, *_ = pc.aio_check(pt)
+            if scheme:
+                results["working"].append(pc.aio_line(found, scheme)); return
+    elif pc.check(pt)[1]:
+        results["working"].append(f"{pt[2]}:{pt[3]} ({mode.upper()})"); return
     results["dead"].append(pc.proxy_bare(pt))
 
 def run_all(proxies):
@@ -1579,7 +1588,7 @@ async def flush(done):
 async def run_check():
     global running, total
     try:
-        proxies = await asyncio.to_thread(pc.load_port_aio, pc.INPUT_FILE)
+        proxies = await asyncio.to_thread(load)
         total = len(proxies)
         job = asyncio.create_task(asyncio.to_thread(run_all, proxies))
         while not job.done():
@@ -1632,10 +1641,11 @@ client = Bot(intents=discord.Intents.default())
 tree = OwnerTree(client)
 task = None
 
-def start():
-    global running, task, total
+def start(new_mode="port-aio"):
+    global running, task, total, mode
     if running:
         return False
+    mode = new_mode
     running = True
     total = 0
     stop.clear()
@@ -1684,20 +1694,25 @@ async def stop_check(i: discord.Interaction):
     await i.response.send_message("Stopping.")
 
 @admin("start-checking", "Start checking proxys.txt")
-async def start_checking(i: discord.Interaction):
+@app_commands.describe(type="How to check the proxies")
+@app_commands.choices(type=[app_commands.Choice(name=n, value=v) for n, v in (
+    ("AIO (try every type)", "aio"), ("PORT-AIO (also find ports)", "port-aio"),
+    ("HTTP", "http"), ("HTTPS", "https"), ("SOCKS4", "socks4"), ("SOCKS5", "socks5"))])
+async def start_checking(i: discord.Interaction, type: str):
     if not os.path.exists(pc.INPUT_FILE):
         await i.response.send_message("proxys.txt is missing.")
         return
-    new = start()
+    new = start(type)
     starters[i.channel.id] = i.channel
-    await i.response.send_message("Check started." if new else "A check is already running.")
+    await i.response.send_message(f"{type.upper()} check started." if new else
+                                  f"A {mode.upper()} check is already running. Use /stop-check first.")
 
 @admin("list-proxy", "Show total, checked and not checked")
 async def list_proxy(i: discord.Interaction):
     await i.response.defer()
     count = total
     if not count and os.path.exists(pc.INPUT_FILE):
-        count = len(await asyncio.to_thread(pc.load_port_aio, pc.INPUT_FILE))
+        count = len(await asyncio.to_thread(load))
     good, dead = len(results["working"]), len(results["dead"])
     await i.followup.send(
         f"**{'Checking' if running else 'Not running'}**\n"
