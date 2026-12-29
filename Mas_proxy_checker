@@ -1533,6 +1533,8 @@ pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
 results = {"working": [], "dead": []}
 subs = []                      # [channel, kind, batch size, position]
 running = False
+total = 0
+starters = {}                  # channels told when a /start-checking run ends
 stop = threading.Event()
 
 def check_one(pt):
@@ -1575,21 +1577,25 @@ async def flush(done):
             subs.remove(sub)
 
 async def run_check():
-    global running
+    global running, total
     try:
         proxies = await asyncio.to_thread(pc.load_port_aio, pc.INPUT_FILE)
+        total = len(proxies)
         job = asyncio.create_task(asyncio.to_thread(run_all, proxies))
         while not job.done():
             await asyncio.sleep(3)
             await flush(False)
         await job
         await flush(True)
-        for channel in {s[0] for s in subs}:
+        channels = {s[0].id: s[0] for s in subs}
+        channels.update(starters)
+        for channel in channels.values():
             await channel.send(f"Check finished: {len(results['working'])} working, {len(results['dead'])} not working.")
     except BaseException as e:      # load_port_aio exits if the file is missing
         print("Check failed:", repr(e))
     finally:
         subs.clear()
+        starters.clear()
         running = False
 
 owner_id = 0
@@ -1626,15 +1632,21 @@ client = Bot(intents=discord.Intents.default())
 tree = OwnerTree(client)
 task = None
 
+def start():
+    global running, task, total
+    if running:
+        return False
+    running = True
+    total = 0
+    stop.clear()
+    for v in results.values():
+        v.clear()
+    task = asyncio.create_task(run_check())
+    return True
+
 async def subscribe(i, kind, size):
-    global running, task
     subs[:] = [s for s in subs if not (s[0].id == i.channel.id and s[1] == kind)]
-    if not running:
-        running = True
-        stop.clear()
-        for v in results.values():
-            v.clear()
-        task = asyncio.create_task(run_check())
+    start()
     subs.append([i.channel, kind, size, 0])
     every = "in real time" if size == 1 else f"every {size}"
     await i.response.send_message(f"I will post {kind} proxies here {every}.")
@@ -1670,6 +1682,27 @@ async def live_dead(i: discord.Interaction):
 async def stop_check(i: discord.Interaction):
     stop.set()
     await i.response.send_message("Stopping.")
+
+@admin("start-checking", "Start checking proxys.txt")
+async def start_checking(i: discord.Interaction):
+    if not os.path.exists(pc.INPUT_FILE):
+        await i.response.send_message("proxys.txt is missing.")
+        return
+    new = start()
+    starters[i.channel.id] = i.channel
+    await i.response.send_message("Check started." if new else "A check is already running.")
+
+@admin("list-proxy", "Show total, checked and not checked")
+async def list_proxy(i: discord.Interaction):
+    await i.response.defer()
+    count = total
+    if not count and os.path.exists(pc.INPUT_FILE):
+        count = len(await asyncio.to_thread(pc.load_port_aio, pc.INPUT_FILE))
+    good, dead = len(results["working"]), len(results["dead"])
+    await i.followup.send(
+        f"**{'Checking' if running else 'Not running'}**\n"
+        f"Total: {count}\nChecked: {good + dead}\nNot checked: {max(count - good - dead, 0)}\n"
+        f"Working: {good}\nNot working: {dead}")
 
 @admin("set-owner", "Give bot control to another user")
 async def set_owner(i: discord.Interaction, user: discord.User):
