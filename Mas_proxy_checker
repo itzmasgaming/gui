@@ -1722,7 +1722,8 @@ async def list_proxy(i: discord.Interaction):
     await i.response.defer()
     count = total
     if not count and os.path.exists(pc.INPUT_FILE):
-        count = len(await asyncio.to_thread(load))
+        with open(pc.INPUT_FILE, errors="ignore") as f:
+            count = sum(1 for line in f if line.strip())
     good, dead = len(results["working"]), len(results["dead"])
     await i.followup.send(
         f"**{'Checking' if running else 'Not running'}**\n"
