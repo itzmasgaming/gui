@@ -1381,8 +1381,76 @@ __MAS_EOF__
 ulimit -n 4096 2>/dev/null || true
 .venv/bin/python -c "import customtkinter, socks" 2>/dev/null || .venv/bin/python -m pip install --quiet --disable-pip-version-check 'customtkinter>=5.2.0' 'PySocks>=1.7.1'
 
-read -rp "Proxy list link (Enter = use current proxys.txt): " link || link=""
-if [ -n "$link" ]; then
+cat > prefilter.py <<'__MAS_EOF__'
+# Fast pre-filter: drop proxies whose port does not even open
+import asyncio, re, resource
+
+N = max(100, min(2000, resource.getrlimit(resource.RLIMIT_NOFILE)[0] - 100))
+total = alive = 0
+
+async def worker(lines, out, dead):
+    global total, alive
+    for line in lines:                      # shared iterator, so the file is streamed
+        line = line.strip()
+        m = re.search(r"(?:^|@|//)([^@/\s]+):(\d{1,5})$", line)
+        if not m:
+            continue
+        total += 1
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection(m[1], int(m[2])), 2)
+            w.close()
+            alive += 1
+            out.write(line + "\n")
+        except Exception:
+            dead.write(line + "\n")
+        if total % 5000 == 0:
+            print(f"\rtested {total}  alive {alive}", end="", flush=True)
+
+async def main():
+    with open("proxys.txt", errors="ignore") as f, open("alive.txt", "w") as out, open("filtered-dead.txt", "a") as dead:
+        lines = iter(f)
+        await asyncio.gather(*(worker(lines, out, dead) for _ in range(N)))
+    print(f"\rtested {total}  alive {alive}")
+
+asyncio.run(main())
+__MAS_EOF__
+
+cat > zipit.py <<'__MAS_EOF__'
+# Pack results into results.zip
+import os, re, zipfile
+
+def rows(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, errors="ignore") as f:
+        return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+
+files = {k: [] for k in ("alive", "http", "https", "socks4", "socks5")}
+for l in rows("working.txt"):
+    m = re.match(r"(\S+) \((\w+)\)$", l)            # AIO:    ip:port (TYPE)
+    n = re.match(r"(\w+)://(\S+)$", l)              # single: type://ip:port
+    if m:
+        addr, kind = m[1], m[2].lower()
+    elif n:
+        kind, addr = n[1], n[2]
+    else:
+        continue
+    files["alive"].append(f"{addr} ({kind.upper()})")
+    files[kind].append(addr)
+files["dead"] = rows("not-working.txt") + rows("filtered-dead.txt")
+
+names = {"alive": "alive-aio.txt", "dead": "dead.txt"}
+with zipfile.ZipFile("results.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    for k, v in files.items():
+        z.writestr(names.get(k, f"proxys-{k}.txt"), "".join(x + "\n" for x in v))
+print(f"Saved results.zip  (alive {len(files['alive'])}, dead {len(files['dead'])})")
+__MAS_EOF__
+
+T=300; TO=5; R=0; V=0.1; SITE=discord.com
+
+load_link(){
+  local link
+  read -rp "Link: " link; [ -n "$link" ] || return 0
   if [[ $link =~ docs\.google\.com/document/d/([A-Za-z0-9_-]+) ]]; then
     link="https://docs.google.com/document/d/${BASH_REMATCH[1]}/export?format=txt"
   elif [[ $link =~ drive\.google\.com/.*(/d/|[?\&]id=)([A-Za-z0-9_-]+) ]]; then
@@ -1390,17 +1458,63 @@ if [ -n "$link" ]; then
   fi
   if curl -fsSL --max-time 60 "$link" -o proxys.tmp && ! head -c 500 proxys.tmp | grep -qiE '<html|<!doctype'; then
     sed 's/^\xEF\xBB\xBF//; s/\r$//' proxys.tmp > proxys.txt
+    rm -f filtered-dead.txt
     echo "Loaded $(grep -c . proxys.txt) lines"
   else
-    rm -f proxys.tmp; echo "Link failed. Set Drive sharing to 'Anyone with the link'."; exit 1
+    rm -f proxys.tmp; echo "Link failed. Set Drive sharing to 'Anyone with the link'."; return 0
   fi
   rm -f proxys.tmp
-fi
+}
+ask(){ # ask VAR "label" regex
+  local x; read -rp "$2 [${!1}]: " x
+  if [[ $x =~ $3 ]]; then printf -v "$1" '%s' "$x"; elif [ -n "$x" ]; then echo "Invalid, kept ${!1}"; fi
+}
+apply(){
+  sed -i -E "s/^THREADS( +)= .*/THREADS\1= $T/; s/^TIMEOUT( +)= .*/TIMEOUT\1= $TO/; s/^RETRIES( +)= .*/RETRIES\1= $R/; s/^VERIFY_DELAY = .*/VERIFY_DELAY = $V/; s/^TEST_HOST( +)= .*/TEST_HOST\1= \"$SITE\"/" proxy-checker.py
+  if [ "$SITE" = discord.com ]; then u="https://discord.com/api/v10/gateway"; else u="https://$SITE/"; fi
+  sed -i -E "s|^TEST_URL( +)= .*|TEST_URL\1= \"$u\"|" proxy-checker.py
+}
+upload(){
+  .venv/bin/python zipit.py
+  local ok url; read -rp "Public 72h link, anyone with it can read. Upload? [y/N]: " ok
+  [[ $ok =~ ^[Yy]$ ]] || return 0
+  url=$(curl -fsS --max-time 60 -F reqtype=fileupload -F time=72h -F fileToUpload=@results.zip \
+    https://litterbox.catbox.moe/resources/internals/api.php) && echo "Download: $url" || echo "Upload failed"
+}
 
-echo "Files + proxys.txt: $DIR"
-choice=2
-if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-  read -rp "[1] GUI  [2] CLI  (default 1): " choice
-  choice=${choice:-1}
-fi
-if [ "$choice" = "1" ]; then exec .venv/bin/python gui.py; else exec .venv/bin/python proxy-checker.py; fi
+while true; do
+  cat <<MENU
+
+== MAS Proxy Checker == (threads $T | timeout ${TO}s | retries $R | delay $V | site $SITE)
+ 1) Start CLI check        7) Threads
+ 2) Open GUI               8) Timeout
+ 3) Load proxies from link 9) Retries
+ 4) Edit proxies (nano)   10) Verify delay
+ 5) Preset: Turbo         11) Test site
+ 6) Preset: Careful       12) Show working proxies
+                          13) Upload results
+                           14) Remove dead ones fast (do this first for big lists)
+  0) Exit
+ Zip: $DIR/results.zip
+MENU
+  read -rp "> " c || break
+  case $c in
+    1) apply; if .venv/bin/python proxy-checker.py; then .venv/bin/python zipit.py; fi ;;
+    2) .venv/bin/python gui.py || echo "GUI needs a desktop" ;;
+    3) load_link ;;
+    4) nano proxys.txt || true ;;
+    5) T=300; TO=5; R=0; V=0.1 ;;
+    6) T=50; TO=10; R=2; V=1.0 ;;
+    7) ask T Threads '^[1-9][0-9]{0,2}$' ;;
+    8) ask TO "Timeout seconds" '^[1-9][0-9]?$' ;;
+    9) ask R Retries '^[0-9]$' ;;
+    10) ask V "Delay seconds" '^[0-9](\.[0-9]+)?$' ;;
+    11) ask SITE "Domain" '^[A-Za-z0-9.-]+$' ;;
+    12) cat working.txt 2>/dev/null || echo "Nothing yet" ;;
+    13) upload ;;
+    14) if .venv/bin/python prefilter.py && [ -s alive.txt ]; then
+          cp proxys.txt proxys.backup.txt; mv alive.txt proxys.txt; echo "Done. Old list: proxys.backup.txt"
+        else echo "Nothing alive, list unchanged"; fi ;;
+    0) break ;;
+  esac
+done
