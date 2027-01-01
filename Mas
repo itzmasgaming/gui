@@ -204,10 +204,11 @@ warp_install() {
 
 masfetch_install() {
     [ "$(id -u)" = 0 ] || { echo "Run as root."; return; }
+    command -v neofetch >/dev/null || apt-get install -y neofetch >/dev/null 2>&1
     cat > /usr/local/bin/masfetch << 'MF'
 #!/usr/bin/env bash
 export LC_ALL=C
-MF_VERSION=3
+MF_VERSION=5
 # Self-update from the repo (needs write access to this file)
 if [ -w "$0" ] && [ -z "$MF_NO_UPDATE" ] && [[ $0 == */masfetch ]] && [ -n "@URL@" ]; then
     new=$(curl -fsSL -m 5 "@URL@" 2>/dev/null | tr -d '\r' | awk "/<< 'MF'\$/{f=1;next} /^MF\$/{f=0} f")
@@ -259,6 +260,52 @@ isp=$(get https://ipinfo.io/org); country=$(get https://ipinfo.io/country)
 local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
 gpu=$(lspci 2>/dev/null | grep -iE 'vga|3d controller|display' | head -1 | sed 's/^.*: //')
 pkgs=$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l)
+# RAM and storage details
+hidden="hidden by host or needs root"
+dmi=$(dmidecode -t memory 2>/dev/null)
+rtype=$(awk -F': ' '/^\tType: DDR/{print $2; exit}' <<< "$dmi")
+rspeed=$(awk -F': ' '/^\tSpeed: [0-9]/{print $2; exit}' <<< "$dmi")
+ramcopy=$(dd if=/dev/zero of=/dev/null bs=1M count=4096 2>&1 | tail -n1 | awk -F', ' '{print $NF}')
+read -r dn rota <<< "$(lsblk -dno NAME,ROTA 2>/dev/null | grep -vE '^(loop|ram|zram|sr|fd|nbd)' | head -n1)"
+case "$dn:$rota" in
+    nvme*) dtype="NVMe SSD" ;;
+    *:0)   dtype="SSD" ;;
+    *:1)   dtype="HDD (virtual disks can report this wrongly)" ;;
+    *)     dtype="$hidden" ;;
+esac
+wr="skipped"; rd="skipped"
+free_kb=$(df -Pk /var/tmp | awk 'NR==2{print $4}')
+if (( ${free_kb:-0} > 1048576 )) && tf=$(mktemp /var/tmp/masfetch.XXXXXX); then
+    trap 'rm -f "$tf"' EXIT
+    rate() { dd "$@" bs=1M 2>&1 | tail -n1 | awk -F', ' '/copied/{print $NF}'; }
+    wr=$(rate if=/dev/zero of="$tf" count=256 conv=fdatasync)
+    rd=$(rate if="$tf" of=/dev/null iflag=direct)
+    [ -n "$rd" ] || rd="not supported here"
+    rm -f "$tf"
+fi
+# Internet access rating 0-10: which kinds of outbound connection work (not speed)
+probe() {  # points label command...
+    local p=$1 n=$2; shift 2
+    if timeout 5 "$@" >/dev/null 2>&1; then echo "$p ok $n"; else echo "$p no $n"; fi
+}
+tcp='exec 3<>"/dev/tcp/$0/$1"'
+udp='exec 3<>/dev/udp/1.1.1.1/53; printf "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01" >&3; head -c 2 <&3 | grep -q .'
+echo "Testing internet access..."
+net=$(
+    probe 2 "IPv4 HTTPS" curl -4 -sS -o /dev/null -m 4 https://www.google.com &
+    probe 1 "IPv6 HTTPS" curl -6 -sS -o /dev/null -m 4 https://www.google.com &
+    probe 1 "DNS" getent ahosts cloudflare.com &
+    probe 1 "HTTP 80" curl -sS -o /dev/null -m 4 http://example.com &
+    probe 1 "Ping" bash -c 'ping -c 1 -W 2 1.1.1.1 || ping -c 1 -W 2 2606:4700:4700::1111' &
+    probe 1 "UDP" bash -c "$udp" &
+    probe 1 "SSH 22" bash -c "$tcp" github.com 22 &
+    probe 1 "Mail 25" bash -c "$tcp" gmail-smtp-in.l.google.com 25 &
+    probe 1 "Port 8080" bash -c "$tcp" portquiz.net 8080 &
+    wait
+)
+score=$(awk '$2=="ok"{s+=$1} END{print s+0}' <<< "$net")
+failed=$(awk '$2=="no"{$1=$2=""; sub(/^ +/,""); printf "%s%s", c, $0; c=", "}' <<< "$net")
+cache() { lscpu 2>/dev/null | awk -F': +' -v k="$1 cache:" '$0 ~ k {print $2; exit}'; }
 keys=(); vals=()
 add() { keys+=("$1"); vals+=("$2"); }
 add OS "${PRETTY_NAME:-Linux} $(uname -m)"
@@ -273,6 +320,14 @@ add Cores "$threads threads, $cores real core power"
 add Speed "$speed (single-core SHA256)"
 add GPU "${gpu:-none detected}"
 add RAM "$(free -h | awk '/^Mem/{print $3" / "$2}')"
+add "RAM type" "${rtype:-$hidden}"
+add "RAM speed" "${rspeed:-$hidden}"
+add "RAM test" "$ramcopy (rough)"
+add "Disk type" "$dtype"
+add "Disk write" "$wr"
+add "Disk read" "$rd"
+add "L2 cache" "$(cache L2)"
+add "L3 cache" "$(cache L3)"
 add Swap "$(free -h | awk '/^Swap/{print $3" / "$2}')"
 add Disk "$(df -h / | awk 'NR==2{print $3" / "$2" ("$5")"}')"
 add Load "$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -281,6 +336,7 @@ add "Public IPv4" "${ip4:-not available}"
 add "Public IPv6" "${ip6:-not available}"
 add ISP "${isp:-unknown}"
 add Country "${country:-unknown}"
+add Internet "$score/10${failed:+ (failed: $failed)}"
 
 cols=$(tput cols 2>/dev/null || echo 80)
 side=30; (( cols < 75 )) && side=0
@@ -305,6 +361,8 @@ done
 while (( row < ${#logo[@]} )); do line ""; done
 blocks=""; for c in 1 2 3 4 5 6 7; do blocks+=$'\e[4'"$c"'m   '; done
 line "$blocks$N"
+# OS logo from neofetch, if installed (it picks the right one for this OS)
+command -v neofetch >/dev/null && neofetch -L
 MF
     sed -i "s|@URL@|${MAS_SELF_URL:-https://itzmasgaming.github.io/gui/Mas}|g" /usr/local/bin/masfetch
     chmod +x /usr/local/bin/masfetch && echo "Installed. Type: masfetch"
