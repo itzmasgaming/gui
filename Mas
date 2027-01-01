@@ -207,6 +207,15 @@ masfetch_install() {
     cat > /usr/local/bin/masfetch << 'MF'
 #!/usr/bin/env bash
 export LC_ALL=C
+MF_VERSION=2
+# Self-update from the repo (needs write access to this file)
+if [ -w "$0" ] && [ -z "$MF_NO_UPDATE" ] && [[ $0 == */masfetch ]] && [ -n "@URL@" ]; then
+    new=$(curl -fsSL -m 5 "@URL@" 2>/dev/null | tr -d '\r' | awk "/<< 'MF'\$/{f=1;next} /^MF\$/{f=0} f")
+    ver=$(grep -m1 '^MF_VERSION=' <<< "$new" | tr -cd '0-9')
+    if (( ${ver:-0} > MF_VERSION )) && bash -n <<< "$new" 2>/dev/null; then
+        printf '%s\n' "$new" > "$0" && echo "masfetch updated to version $ver" && MF_NO_UPDATE=1 exec bash "$0" "$@"
+    fi
+fi
 O=$'\e[38;5;208m'; N=$'\e[0m'
 has() { grep -qw "$1" <<< "$flags"; }
 flags=$(grep -m1 '^flags' /proc/cpuinfo)
@@ -289,6 +298,7 @@ while (( row < ${#logo[@]} )); do line ""; done
 blocks=""; for c in 1 2 3 4 5 6 7; do blocks+=$'\e[4'"$c"'m   '; done
 line "$blocks$N"
 MF
+    sed -i "s|@URL@|${MAS_SELF_URL:-https://itzmasgaming.github.io/gui/Mas}|g" /usr/local/bin/masfetch
     chmod +x /usr/local/bin/masfetch && echo "Installed. Type: masfetch"
 }
 
