@@ -207,7 +207,7 @@ masfetch_install() {
     cat > /usr/local/bin/masfetch << 'MF'
 #!/usr/bin/env bash
 export LC_ALL=C
-MF_VERSION=2
+MF_VERSION=3
 # Self-update from the repo (needs write access to this file)
 if [ -w "$0" ] && [ -z "$MF_NO_UPDATE" ] && [[ $0 == */masfetch ]] && [ -n "@URL@" ]; then
     new=$(curl -fsSL -m 5 "@URL@" 2>/dev/null | tr -d '\r' | awk "/<< 'MF'\$/{f=1;next} /^MF\$/{f=0} f")
@@ -243,7 +243,15 @@ speed=$(awk -v o="$one" 'BEGIN{if(o>0) printf "%.0f MB/s", o/1000; else print "n
 . /etc/os-release 2>/dev/null
 logo=('███╗   ███╗ █████╗ ███████╗' '████╗ ████║██╔══██╗██╔════╝' '██╔████╔██║███████║███████╗' '██║╚██╔╝██║██╔══██║╚════██║' '██║ ╚═╝ ██║██║  ██║███████║' '╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝')
 shade=(51 45 39 33 63 99)   # aqua fading to purple
-paint() { printf '\e[38;5;%sm%s%s' "${shade[$1]}" "${logo[$1]}" "$N"; }
+# OS badge under the MAS logo: works on any Linux, using its own name and colour
+name=${ID:-linux}; name=${name^^}; name=${name:0:23}; ver=${VERSION_ID:-rolling}; ver=${ver:0:23}
+mid() { local l=$(( (25 - ${#1}) / 2 )); printf '│%*s%s%*s│' "$l" '' "$1" $(( 25 - l - ${#1} )) ''; }
+logo+=("                           " "╭─────────────────────────╮" "$(mid "$name")" "$(mid "$ver")" "╰─────────────────────────╯")
+oc=${ANSI_COLOR:-1;96}; oc=${oc//[^0-9;]/}
+paint() {
+    local c="38;5;${shade[$1]}"; (( $1 >= 6 )) && c=$oc
+    printf '\e[%sm%s%s' "$c" "${logo[$1]}" "$N"
+}
 A=$'\e[1;96m'
 get() { curl -s -m 4 "$@" 2>/dev/null | head -n1 | tr -cd '[:alnum:] .,:&()_-'; }
 ip4=$(get -4 https://api.ipify.org); ip6=$(get -6 https://api6.ipify.org)
