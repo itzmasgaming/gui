@@ -124,19 +124,11 @@ open_box() {
     done
 }
 
-# Matrix rain + boot text, shown once at startup
+# Boot text, shown once at startup
 intro() {
     animate || return 0
-    local i j row msg chars='01ABCDEF#$%&<>'
+    local i msg
     clear; printf '\033[?25l'
-    for i in $(seq 1 14); do
-        row=""
-        for j in $(seq 1 50); do
-            if (( RANDOM % 5 == 0 )); then row+=${chars:RANDOM%${#chars}:1}; else row+=" "; fi
-        done
-        printf '%b%s%b\n' "$AQUA2" "$row" "$NC"; sleep 0.12
-    done
-    sleep 0.5; clear
     for msg in "> initializing system..." "> loading modules... OK" "> ACCESS GRANTED"; do
         printf '%b' "$AQUA"
         for (( i=0; i<${#msg}; i++ )); do printf '%s' "${msg:i:1}"; sleep 0.05; done
