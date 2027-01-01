@@ -1,155 +1,1134 @@
-import argparse
-import asyncio
-import os
-import re
-import shutil
-from datetime import datetime
-from pathlib import Path
+#!/bin/bash
+_p="x
+" #
+case "$_p" in *$'\r'*) _c=$(curl -fsSL "${MAS_SELF_URL:-https://itzmasgaming.github.io/gui/Mas}" | tr -d '\r'); [ -n "$_c" ] && exec bash -c "$_c" mas "$@"; echo "Windows line endings (CRLF) detected and the clean reload failed. Save the file with LF endings."; exit 1 ;; esac #
+# NOTE: the 3 lines above are an auto-fix for CRLF (Windows) line endings. Keep them as the first lines.
+# ============================================================
+#  MAS GUI - Main Menu (front layer)
+#  Loads each panel's own "everything" toolkit (Mas_<first5>).
+#  File   : Mas_Menu
+#  Author : ItzMASGaming   (https://mashosting.bond)
+# ============================================================
+#  LICENSE & COPYRIGHT NOTICE
+#  ------------------------------------------------------------
+#  Copyright (c) 2024-2026 ItzMASGaming. All rights reserved.
+#  Unauthorized use, reproduction, or distribution of this
+#  file or the panel toolkits it launches is prohibited.
+#  ------------------------------------------------------------
+# ============================================================
 
-import discord
-from dotenv import load_dotenv
+MENU_VERSION="6.0"
 
-BASE_DIR = Path(__file__).resolve().parent
-BACKUP_DIR = BASE_DIR / "Backup"
-BAD_CHARS = r'[<>:"/\\|?*\x00-\x1f]'
+# Where each Mas_<first5> toolkit is loaded from.
+BASE_URL="${MAS_BASE_URL:-https://raw.githubusercontent.com/itzmasgaming/gui/main}"
 
+# ---------------- COLORS (aqua theme) ----------------
+AQUA='\033[1;96m'      # bright aqua - borders, numbers, prompt
+AQUA2='\033[0;36m'     # soft aqua   - subtitles, commands
+WHITE='\033[1;37m'
+YELLOW='\033[1;93m'
+RED='\033[1;91m'
+GREEN='\033[1;92m'
+BOLD='\033[1m'
+NC='\033[0m'
 
-def clean_name(name):
-    name = re.sub(BAD_CHARS, "", name.replace("📂", ""))
-    return name.strip(" .-_│｜•・") or "unnamed"
+# ============================================================
+#  LOCALE  -  force a UTF-8 locale so the panel toolkits and
+#  Blueprint never hit "System locale encoding is not UTF-8".
+# ============================================================
+setup_locale() {
+    if ! locale -a 2>/dev/null | grep -qiE 'en_US\.utf-?8'; then
+        apt-get install -y locales >/dev/null 2>&1
+        sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen 2>/dev/null
+        grep -q '^en_US.UTF-8 UTF-8' /etc/locale.gen 2>/dev/null || echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen
+        locale-gen en_US.UTF-8 >/dev/null 2>&1
+        update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 >/dev/null 2>&1
+    fi
+    export LANG=en_US.UTF-8
+    export LC_ALL=en_US.UTF-8
+}
 
+# ============================================================
+#  PANEL REGISTRY  (name|file)
+# ============================================================
+PANEL_DB=(
+    "Pterodactyl|Mas_Ptero"
+    "Pelican|Mas_Pelic"
+    "PufferPanel|Mas_Puffe"
+    "Crafty Controller|Mas_Craft"
+    "MCSManager|Mas_MCSMa"
+    "Jexactyl|Mas_Jexac"
+    "Reviactyl|Mas_Revia"
+    "HestiaCP|Mas_Hesti"
+    "Webmin|Mas_Webmi"
+    "CyberPanel|Mas_Cyber"
+    "aaPanel|Mas_aaPan"
+    "ISPConfig|Mas_ISPco"
+    "Coolify|Mas_Cooli"
+    "Dokploy|Mas_Dokpl"
+    "Portainer|Mas_Porta"
+    "CapRover|Mas_CapRo"
+    "CasaOS|Mas_CasaO"
+    "Rancher|Mas_Ranch"
+    "Dokku|Mas_Dokku"
+    "Convoy|Mas_Convo"
+    "CtrlPanel|Mas_CtrlP"
+    "AMP (CubeCoders)|Mas_AMP"
+    "Multicraft|Mas_Multi"
+    "OpenGamePanel|Mas_OpenG"
+    "cPanel|Mas_cPane"
+    "Plesk|Mas_Plesk"
+    "DirectAdmin|Mas_Direc"
+    "CloudPanel|Mas_Cloud"
+    "1Panel|Mas_1Pane"
+    "Virtualmin|Mas_Virtu"
+    "Easypanel|Mas_Easyp"
+    "Nginx Proxy Manager|Mas_Nginx"
+    "Runtipi|Mas_Runti"
+    "WHMCS|Mas_WHMCS"
+    "Cockpit|Mas_Cockp"
+    "Froxlor|Mas_Froxl"
+    "YunoHost|Mas_Yunoh"
+    "Traefik|Mas_Traef"
+    "Uptime Kuma|Mas_Uptim"
+    "Paymenter|Mas_Payme"
+)
 
-def unique_path(path):
-    candidate = path
-    i = 2
-    while candidate.exists():
-        candidate = path.with_name(f"{path.stem} ({i}){path.suffix}")
-        i += 1
-    return candidate
+# ============================================================
+#  UI helpers
+# ============================================================
+pause() {
+    echo
+    read -rp "$(echo -e "${YELLOW}Press ENTER to return to the menu...${NC}")" _
+}
 
+# Boxed banner. Usage: banner "Subtitle"
+# ---------------- MODES (animation applies to the Main Menu only) ----------------
+MODE_FILE="$HOME/.masgui_mode"
+mode() { cat "$MODE_FILE" 2>/dev/null || echo animation; }
+animate() { [ -t 1 ] && [ "$(mode)" = animation ]; }
+DG='\033[38;5;28m'
 
-async def backup_channel(channel, root, save_files):
-    folder = unique_path(root / clean_name(channel.name))
-    folder.mkdir(parents=True)
-    messages, files = [], 0
+typec() {  # row text
+    local i
+    printf '\033[%d;%dH%b' "$1" $(( 2 + (48 - ${#2}) / 2 )) "$DG"
+    for (( i=0; i<${#2}; i++ )); do printf '%s' "${2:i:1}"; sleep 0.06; done
+}
 
-    async for msg in channel.history(limit=None, oldest_first=True):
-        if msg.content:
-            messages.append(msg.content)
+anim_main_banner() {
+    local i d r bar
+    clear; printf '\033[?25l'
+    bar=$(printf '\u2501%.0s' $(seq 1 48))
+    for (( i=1; i<=24; i++ )); do
+        printf '\033[4;%dH%b%s' $(( 26 - i )) "$DG" "${bar:0:i*2}"; sleep 0.03
+    done
+    for d in 1 2 3; do
+        printf '\033[%d;1H%b\u250f%s\u2513\033[%d;1H\u2517%s\u251b' $(( 4 - d )) "$DG" "$bar" $(( 4 + d )) "$bar"
+        for (( r=5-d; r<=3+d; r++ )); do printf '\033[%d;1H\u2503%48s\u2503' "$r" ""; done
+        sleep 0.18
+    done
+    typec 2 "Welcome to M.A.S GUI"
+    typec 3 "◆ MAS GUI ◆"
+    typec 4 "Main Menu"
+    typec 5 "v${MENU_VERSION}"
+    printf '%b\033[9;1H\033[?25h' "$NC"
+}
 
-        if save_files:
-            for attachment in msg.attachments:
-                filename = re.sub(BAD_CHARS, "_", attachment.filename)
-                dest = unique_path(folder / filename)
-                try:
-                    await attachment.save(dest)
-                    files += 1
-                except (discord.HTTPException, OSError) as error:
-                    print(f"  Could not save {attachment.filename}: {error}")
+modes_menu() {
+    local c
+    banner "Modes (now: $(mode))"
+    opt 1 "Animation"
+    opt 2 "None"
+    opt "${RED}0${NC}" "Back"
+    echo; ask c
+    case "$c" in
+        1) echo animation > "$MODE_FILE" ;;
+        2) echo none > "$MODE_FILE" ;;
+    esac
+}
 
-    (folder / "Read Me.txt").write_text(
-        "\n\n".join(messages), encoding="utf-8"
-    )
-    return len(messages), files
+# ---------------- EXTRA TOOLS ----------------
+PX=127.0.0.1:40000
+XTOOLS=(
+"IPv4 Check::curl -4 -sS -m 8 https://api.ipify.org && echo ' <- IPv4 works' || echo 'No direct IPv4'"
+"IPv6 Check::curl -6 -sS -m 8 https://api6.ipify.org && echo ' <- IPv6 works' || echo 'No IPv6'"
+"Get IPv4 via local proxy (WARP)::warp_install"
+"Test IPv4 Proxy::curl -sS -m 10 --socks5-hostname $PX https://api.ipify.org && echo ' <- IPv4 through proxy' || echo 'Proxy not working'"
+"Disconnect IPv4 Proxy::warp-cli disconnect"
+"Install masfetch::masfetch_install"
+"Run masfetch::command -v masfetch >/dev/null && masfetch || echo 'Install masfetch first'"
+"CPU Info::lscpu"
+"Memory Usage::free -h"
+"Disk Usage::df -h"
+"Largest Folders::du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -15"
+"Inode Usage::df -i"
+"Uptime & Load::uptime"
+"OS Info::cat /etc/os-release; uname -r"
+"Virtualization Type::systemd-detect-virt"
+"Top CPU Processes::ps aux --sort=-%cpu | head -12"
+"Top RAM Processes::ps aux --sort=-%mem | head -12"
+"Listening Ports::ss -tulpn"
+"Active Connections::ss -tn state established"
+"Network Interfaces::ip -br addr"
+"Routing Table::ip route; ip -6 route"
+"DNS Check::getent ahosts google.com | head; cat /etc/resolv.conf"
+"Ping Test::ping -c 4 1.1.1.1"
+"Traceroute::tracepath 1.1.1.1"
+"HTTP Header Check::read -rp 'URL: ' u; curl -sSI -m 10 -- \"\$u\""
+"SSL Certificate Check::read -rp 'Domain: ' d; echo | openssl s_client -servername \"\$d\" -connect \"\$d:443\" 2>/dev/null | openssl x509 -noout -subject -issuer -dates"
+"Failed Services::systemctl --failed --no-pager"
+"Running Services::systemctl list-units --type=service --state=running --no-pager"
+"Recent Errors::journalctl -p err -n 30 --no-pager"
+"Recent Logins::last -n 15"
+"Logged-in Users::who"
+"Cron Jobs::crontab -l"
+"Pending Updates::apt list --upgradable 2>/dev/null"
+"Time & Timezone::timedatectl"
+)
+XENTRIES=()
+for i in "${!XTOOLS[@]}"; do
+    eval "xtool_$i() { clear; echo \"== \${XTOOLS[$i]%%::*} ==\"; eval \"\${XTOOLS[$i]#*::}\"; echo; pause; }"
+    XENTRIES+=("${XTOOLS[$i]%%::*}::xtool_$i")
+done
 
+# Proxy mode only: SSH and the normal network routes are not changed
+warp_install() {
+    [ "$(id -u)" = 0 ] || { echo "Run as root."; return; }
+    apt-get update && apt-get install -y curl gpg lsb-release || return
+    curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp.gpg || return
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/cloudflare-client.list
+    apt-get update && apt-get install -y cloudflare-warp || return
+    warp-cli registration new && warp-cli mode proxy && warp-cli connect &&
+        echo "Local SOCKS5 proxy ready: $PX"
+}
 
-async def fetch_text_channels(guild):
-    # guild.fetch_channels() raises on channel types the library does not know,
-    # so build only text (0) and announcement (5) channels from the raw data.
-    data = await guild._state.http.get_all_guild_channels(guild.id)
-    return [
-        discord.TextChannel(state=guild._state, guild=guild, data=item)
-        for item in sorted(data, key=lambda item: item.get("position", 0))
-        if item["type"] in (0, 5)
-    ]
+masfetch_install() {
+    [ "$(id -u)" = 0 ] || { echo "Run as root."; return; }
+    cat > /usr/local/bin/masfetch << 'MF'
+#!/usr/bin/env bash
+export LC_ALL=C
+MF_VERSION=2
+# Self-update from the repo (needs write access to this file)
+if [ -w "$0" ] && [ -z "$MF_NO_UPDATE" ] && [[ $0 == */masfetch ]] && [ -n "@URL@" ]; then
+    new=$(curl -fsSL -m 5 "@URL@" 2>/dev/null | tr -d '\r' | awk "/<< 'MF'\$/{f=1;next} /^MF\$/{f=0} f")
+    ver=$(grep -m1 '^MF_VERSION=' <<< "$new" | tr -cd '0-9')
+    if (( ${ver:-0} > MF_VERSION )) && bash -n <<< "$new" 2>/dev/null; then
+        printf '%s\n' "$new" > "$0" && echo "masfetch updated to version $ver" && MF_NO_UPDATE=1 exec bash "$0" "$@"
+    fi
+fi
+O=$'\e[38;5;208m'; N=$'\e[0m'
+has() { grep -qw "$1" <<< "$flags"; }
+flags=$(grep -m1 '^flags' /proc/cpuinfo)
+vendor=$(awk -F': ' '/^vendor_id/{print $2; exit}' /proc/cpuinfo)
+claimed=$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)
+if [ "$vendor" = AuthenticAMD ]; then
+    if has avx512f; then fam="AMD Zen 4 or newer (EPYC 9004 / Ryzen 7000+)"
+    elif has sha_ni && has avx2; then fam="AMD Zen to Zen 3 (EPYC 7001-7003 / Ryzen 1000-5000)"
+    else fam="Older AMD, or features hidden by the host"; fi
+elif [ "$vendor" = GenuineIntel ]; then
+    if has amx_tile; then fam="Intel Xeon Sapphire Rapids or newer"
+    elif has avx512f && has sha_ni; then fam="Intel Ice Lake / Rocket Lake class"
+    elif has avx512_vnni; then fam="Intel Xeon Cascade Lake class"
+    elif has avx512f; then fam="Intel Skylake-SP class"
+    elif has avx2 && has sha_ni; then fam="Intel Alder Lake or newer class"
+    elif has avx2; then fam="Intel Haswell to Comet Lake class"
+    else fam="Older Intel, or features hidden by the host"; fi
+else fam="Unknown (not an x86 Intel/AMD CPU)"; fi
+threads=$(nproc)
+bench() { openssl speed -seconds 2 -bytes 16384 "$@" sha256 2>/dev/null | awk 'tolower($1)~/^sha256/{sub(/k$/,"",$NF); print $NF}'; }
+echo "Testing CPU, about 5 seconds..."
+one=$(bench); all=$(bench -multi "$threads")
+cores=$(awk -v a="$all" -v o="$one" 'BEGIN{if(o>0) printf "%.1f", a/o; else print "n/a"}')
+speed=$(awk -v o="$one" 'BEGIN{if(o>0) printf "%.0f MB/s", o/1000; else print "n/a (needs openssl)"}')
+. /etc/os-release 2>/dev/null
+logo=('███╗   ███╗ █████╗ ███████╗' '████╗ ████║██╔══██╗██╔════╝' '██╔████╔██║███████║███████╗' '██║╚██╔╝██║██╔══██║╚════██║' '██║ ╚═╝ ██║██║  ██║███████║' '╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝')
+shade=(51 45 39 33 63 99)   # aqua fading to purple
+paint() { printf '\e[38;5;%sm%s%s' "${shade[$1]}" "${logo[$1]}" "$N"; }
+A=$'\e[1;96m'
+get() { curl -s -m 4 "$@" 2>/dev/null | head -n1 | tr -cd '[:alnum:] .,:&()_-'; }
+ip4=$(get -4 https://api.ipify.org); ip6=$(get -6 https://api6.ipify.org)
+isp=$(get https://ipinfo.io/org); country=$(get https://ipinfo.io/country)
+local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+gpu=$(lspci 2>/dev/null | grep -iE 'vga|3d controller|display' | head -1 | sed 's/^.*: //')
+pkgs=$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l)
+keys=(); vals=()
+add() { keys+=("$1"); vals+=("$2"); }
+add OS "${PRETTY_NAME:-Linux} $(uname -m)"
+add Kernel "$(uname -r)"
+add Uptime "$(uptime -p 2>/dev/null | sed 's/^up //')"
+add Packages "$pkgs (dpkg)"
+add Shell "${SHELL##*/}"
+add Virt "$(systemd-detect-virt 2>/dev/null || true)"
+add CPU "${claimed:-unknown}"
+add "Real CPU" "$fam (estimate)"
+add Cores "$threads threads, $cores real core power"
+add Speed "$speed (single-core SHA256)"
+add GPU "${gpu:-none detected}"
+add RAM "$(free -h | awk '/^Mem/{print $3" / "$2}')"
+add Swap "$(free -h | awk '/^Swap/{print $3" / "$2}')"
+add Disk "$(df -h / | awk 'NR==2{print $3" / "$2" ("$5")"}')"
+add Load "$(cut -d' ' -f1-3 /proc/loadavg)"
+add "Local IP" "${local_ip:-none}"
+add "Public IPv4" "${ip4:-not available}"
+add "Public IPv6" "${ip6:-not available}"
+add ISP "${isp:-unknown}"
+add Country "${country:-unknown}"
 
+cols=$(tput cols 2>/dev/null || echo 80)
+side=30; (( cols < 75 )) && side=0
+if (( side == 0 )); then for i in "${!logo[@]}"; do paint "$i"; echo; done; fi
+row=0
+line() {  # prints one line next to the logo
+    if (( side )); then
+        if (( row < ${#logo[@]} )); then paint "$row"; printf '   '; else printf '%30s' ''; fi
+    fi
+    printf '%s\n' "$1"; row=$((row+1))
+}
+line "$A$(whoami)$N@$A$(hostname)$N"
+line "------------------------"
+for i in "${!keys[@]}"; do
+    k=${keys[i]}; w=$(( cols - side - ${#k} - 3 )); (( w < 12 )) && w=12
+    first=1
+    while IFS= read -r part || [ -n "$part" ]; do
+        if (( first )); then line "$A$k$N: $part"; first=0
+        else line "$(printf '%*s' $(( ${#k} + 2 )) '')$part"; fi
+    done < <(printf '%s' "${vals[i]}" | fold -s -w "$w")
+done
+while (( row < ${#logo[@]} )); do line ""; done
+blocks=""; for c in 1 2 3 4 5 6 7; do blocks+=$'\e[4'"$c"'m   '; done
+line "$blocks$N"
+MF
+    sed -i "s|@URL@|${MAS_SELF_URL:-https://itzmasgaming.github.io/gui/Mas}|g" /usr/local/bin/masfetch
+    chmod +x /usr/local/bin/masfetch && echo "Installed. Type: masfetch"
+}
 
-async def list_servers(client):
-    for guild in await client.fetch_guilds():
-        print(f"{guild.id}  {guild.name}")
+banner() {
+    if [ "$1" = "Main Menu" ] && animate; then anim_main_banner; return; fi
+    clear
+    local width=48 line text left right
+    line=$(printf '\u2501%.0s' $(seq 1 "$width"))
 
+    center() {
+        text="$1"
+        left=$(( (width - ${#text}) / 2 ))
+        right=$(( width - ${#text} - left ))
+        (( left < 0 )) && left=0
+        (( right < 0 )) && right=0
+        printf '%*s%s%*s' "$left" "" "$text" "$right" ""
+    }
 
-async def list_channels(client, server_id):
-    guild = await client.fetch_guild(server_id)
-    for channel in await fetch_text_channels(guild):
-        print(f"{channel.id}  {channel.name}")
+    echo -e "${AQUA}${BOLD}\u250f${line}\u2513${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}$(center "")${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}${WHITE}${BOLD}$(center "◆ MAS GUI ◆")${NC}${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}${AQUA2}$(center "${1:-Hosting Toolkit}")${NC}${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}${WHITE}$(center "v${MENU_VERSION}")${NC}${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}$(center "")${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2517${line}\u251b${NC}"
+    echo
+}
 
+# One menu line. Usage: opt <key> <label>
+opt() { echo -e "  \u276f ${AQUA}$1${NC} $2"; }
 
-async def backup_server(client, server_id, channel_id, save_files):
-    guild = await client.fetch_guild(server_id)
-    channels = await fetch_text_channels(guild)
+ask() { read -rp "$(echo -e "${AQUA}${BOLD}Select an option: ${NC}")" "$1"; }
 
-    if channel_id is not None:
-        channels = [channel for channel in channels if channel.id == channel_id]
+invalid() { echo -e "\n${RED}Invalid option.${NC}"; sleep 1; }
 
-    if not channels:
-        print("No matching text channels.")
+# Yes/No prompt. Usage: confirm "Question?" && do_thing
+confirm() {
+    local r
+    read -rp "$(echo -e "${YELLOW}$1 [y/N]: ${NC}")" r
+    [[ "$r" =~ ^[Yy]$ ]]
+}
+
+# Generic menu. Usage: menu_loop "Subtitle" "info text (or empty)" "Label::function" ...
+menu_loop() {
+    local title="$1" info="$2"; shift 2
+    local acts=("$@") i a c fn
+    while true; do
+        banner "$title"
+        [ -n "$info" ] && echo -e "$info\n"
+        i=1
+        for a in "${acts[@]}"; do opt "$i" "${a%%::*}"; i=$((i+1)); done
+        echo -e "  \u276f ${RED}0${NC} Back"
+        echo
+        ask c
+        if [ "$c" = "0" ]; then return; fi
+        if [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#acts[@]} )); then
+            fn="${acts[$((c-1))]##*::}"
+            "$fn"
+        else
+            invalid
+        fi
+    done
+}
+
+# ============================================================
+#  Core helpers
+# ============================================================
+server_ip() { hostname -I 2>/dev/null | awk '{print $1}'; }
+
+need_root() {
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        echo -e "\n  ${RED}This needs root.${NC} Run ${WHITE}sudo -i${NC}, then start the menu again."
+        pause; return 1
+    fi
+}
+
+# ============================================================
+#  Panel launcher
+#  Prefers a local Mas_<first5> file next to this menu,
+#  otherwise fetches it from BASE_URL.
+# ============================================================
+run_panel() {
+    local file="$1" name="$2"
+    setup_locale
+    echo
+    echo -e "  ${YELLOW}Loading ${name} tools...${NC}"
+    echo -e "  ${AQUA2}This may take a few moments while the toolkit is being decoded.${NC}"
+    echo
+
+    local self_dir
+    self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+
+    if [ -n "$self_dir" ] && [ -f "$self_dir/$file" ]; then
+        echo -e "  ${AQUA2}Using local file: $self_dir/$file${NC}"
+        bash "$self_dir/$file" || { echo -e "\n  ${RED}Could not run $file.${NC}"; pause; }
+    else
+        echo -e "  ${AQUA2}Fetching: $BASE_URL/$file${NC}"
+        bash <(curl -fsSL "$BASE_URL/$file" | tr -d '\r') || {
+            echo -e "\n  ${RED}Could not load $file from the server.${NC}"
+            pause
+        }
+    fi
+}
+
+# Thin wrappers so each menu entry is self-documenting.
+run_pterodactyl() { run_panel "Mas_Ptero" "Pterodactyl"; }
+run_pelican()     { run_panel "Mas_Pelic" "Pelican"; }
+run_pufferpanel() { run_panel "Mas_Puffe" "PufferPanel"; }
+run_crafty()      { run_panel "Mas_Craft" "Crafty Controller"; }
+run_mcsmanager()  { run_panel "Mas_MCSMa" "MCSManager"; }
+run_jexactyl()    { run_panel "Mas_Jexac" "Jexactyl"; }
+run_reviactyl()   { run_panel "Mas_Revia" "Reviactyl"; }
+run_hestia()      { run_panel "Mas_Hesti" "HestiaCP"; }
+run_webmin()      { run_panel "Mas_Webmi" "Webmin"; }
+run_cyberpanel()  { run_panel "Mas_Cyber" "CyberPanel"; }
+run_aapanel()     { run_panel "Mas_aaPan" "aaPanel"; }
+run_ispconfig()   { run_panel "Mas_ISPco" "ISPConfig"; }
+run_coolify()     { run_panel "Mas_Cooli" "Coolify"; }
+run_dokploy()     { run_panel "Mas_Dokpl" "Dokploy"; }
+run_portainer()   { run_panel "Mas_Porta" "Portainer"; }
+run_caprover()    { run_panel "Mas_CapRo" "CapRover"; }
+run_casaos()      { run_panel "Mas_CasaO" "CasaOS"; }
+run_rancher()     { run_panel "Mas_Ranch" "Rancher"; }
+run_dokku()       { run_panel "Mas_Dokku" "Dokku"; }
+run_convoy()      { run_panel "Mas_Convo" "Convoy"; }
+run_ctrlpanel()   { run_panel "Mas_CtrlP" "CtrlPanel"; }
+run_amp()         { run_panel "Mas_AMP" "AMP (CubeCoders)"; }
+run_multicraft()  { run_panel "Mas_Multi" "Multicraft"; }
+run_ogp()         { run_panel "Mas_OpenG" "OpenGamePanel"; }
+run_cpanel()      { run_panel "Mas_cPane" "cPanel"; }
+run_plesk()       { run_panel "Mas_Plesk" "Plesk"; }
+run_directadmin() { run_panel "Mas_Direc" "DirectAdmin"; }
+run_cloudpanel()  { run_panel "Mas_Cloud" "CloudPanel"; }
+run_1panel()      { run_panel "Mas_1Pane" "1Panel"; }
+run_virtualmin()  { run_panel "Mas_Virtu" "Virtualmin"; }
+run_easypanel()   { run_panel "Mas_Easyp" "Easypanel"; }
+run_npm()         { run_panel "Mas_Nginx" "Nginx Proxy Manager"; }
+run_runtipi()     { run_panel "Mas_Runti" "Runtipi"; }
+run_whmcs()       { run_panel "Mas_WHMCS" "WHMCS"; }
+run_cockpit()     { run_panel "Mas_Cockp" "Cockpit"; }
+run_froxlor()     { run_panel "Mas_Froxl" "Froxlor"; }
+run_yunohost()    { run_panel "Mas_Yunoh" "YunoHost"; }
+run_traefik()     { run_panel "Mas_Traef" "Traefik"; }
+run_uptimekuma()  { run_panel "Mas_Uptim" "Uptime Kuma"; }
+run_paymenter()   { run_panel "Mas_Payme" "Paymenter"; }
+
+# ============================================================
+#  SEARCH  -  fuzzy match across all panels
+#  Scores each panel name against the query:
+#    - exact match                -> 100%
+#    - name contains the query    -> 90% .. 100% (by coverage)
+#    - otherwise                  -> Jaro-Winkler similarity
+#  Strong matches (>= 90%) are shown ranked, best first.
+#  If nothing reaches 90% the single CLOSEST panel is shown.
+#  If even the closest is below 1% we print the "No panel found" notice.
+# ============================================================
+search_panels() {
+    banner "Search Panels"
+    echo -e "  ${AQUA2}Type a panel name or part of it - the spelling can be off.${NC}"
+    echo -e "  ${AQUA2}Best matches are shown, ranked best first.${NC}"
+    echo
+    local q
+    read -rp "$(echo -e "${AQUA}${BOLD}Search: ${NC}")" q
+    [ -z "$q" ] && return
+
+    local ranked
+    ranked=$(printf '%s\n' "${PANEL_DB[@]}" | awk -v q="$q" '
+        function jaro(s1, s2,    l1, l2, md, i, j, m, t, k, s1m, s2m, ls, le) {
+            l1 = length(s1); l2 = length(s2)
+            if (l1 == 0 && l2 == 0) return 1
+            if (l1 == 0 || l2 == 0) return 0
+            md = int((l1 > l2 ? l1 : l2) / 2) - 1
+            if (md < 0) md = 0
+            delete s1m; delete s2m
+            m = 0
+            for (i = 1; i <= l1; i++) {
+                ls = i - md; if (ls < 1) ls = 1
+                le = i + md; if (le > l2) le = l2
+                for (j = ls; j <= le; j++) {
+                    if (s2m[j]) continue
+                    if (substr(s1, i, 1) == substr(s2, j, 1)) { s1m[i] = 1; s2m[j] = 1; m++; break }
+                }
+            }
+            if (m == 0) return 0
+            t = 0; k = 0
+            for (i = 1; i <= l1; i++) {
+                if (!s1m[i]) continue
+                for (k = k + 1; k <= l2; k++) if (s2m[k]) break
+                if (substr(s1, i, 1) != substr(s2, k, 1)) t++
+            }
+            t = t / 2
+            return (m / l1 + m / l2 + (m - t) / m) / 3
+        }
+        function jw(s1, s2,    j, l) {
+            j = jaro(s1, s2)
+            l = 0
+            while (l < 4 && l < length(s1) && l < length(s2) && substr(s1, l + 1, 1) == substr(s2, l + 1, 1)) l++
+            return j + l * 0.1 * (1 - j)
+        }
+        BEGIN { ql = tolower(q) }
+        {
+            split($0, parts, "|")
+            name = parts[1]; file = parts[2]
+            nl = tolower(name)
+            if (ql == nl) {
+                score = 100
+            } else {
+                score = jw(ql, nl) * 100
+                if (index(nl, ql) > 0) {
+                    boost = 90 + 10 * (length(ql) / length(nl))
+                    if (boost > score) score = boost
+                }
+            }
+            printf "%.1f|%s|%s\n", score, name, file
+        }' | sort -t'|' -k1,1 -rn)
+
+    # Strong matches: 90% or higher.
+    local matches
+    matches=$(printf '%s\n' "$ranked" | awk -F'|' '$1 + 0 >= 90')
+
+    local names=() files=() score name file i=1
+    if [ -n "$matches" ]; then
+        echo
+        while IFS='|' read -r score name file; do
+            [ -z "$name" ] && continue
+            names+=("$name"); files+=("$file")
+            echo -e "  \u276f ${AQUA}${i}${NC} ${name} ${AQUA2}(${score}% match)${NC}"
+            i=$((i+1))
+        done <<< "$matches"
+    else
+        # Nothing strong -> fall back to the single closest panel.
+        local best best_score best_name best_file
+        best=$(printf '%s\n' "$ranked" | head -n1)
+        best_score=$(printf '%s' "$best" | awk -F'|' '{print $1}')
+        best_name=$(printf '%s' "$best" | awk -F'|' '{print $2}')
+        best_file=$(printf '%s' "$best" | awk -F'|' '{print $3}')
+
+        if [ -z "$best_name" ] || awk -v s="$best_score" 'BEGIN{exit !(s + 0 < 1)}'; then
+            echo
+            echo -e "  ${RED}No panel found pls try again with checking the name/spelling${NC}"
+            pause
+            return
+        fi
+
+        echo
+        echo -e "  ${YELLOW}No strong match - closest panel:${NC}"
+        names+=("$best_name"); files+=("$best_file")
+        echo -e "  \u276f ${AQUA}${i}${NC} ${best_name} ${AQUA2}(${best_score}% match)${NC}"
+        i=$((i+1))
+    fi
+
+    echo -e "  \u276f ${RED}0${NC} Back"
+    echo
+    local c
+    ask c
+    if [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#names[@]} )); then
+        run_panel "${files[$((c-1))]}" "${names[$((c-1))]}"
+    fi
+}
+
+# ============================================================
+#  Menus
+# ============================================================
+game_menu() {
+    menu_loop "Game Server Panels" "" \
+        "Pterodactyl::run_pterodactyl" \
+        "Pelican Panel::run_pelican" \
+        "PufferPanel::run_pufferpanel" \
+        "Crafty Controller::run_crafty" \
+        "MCSManager::run_mcsmanager" \
+        "Jexactyl::run_jexactyl" \
+        "Reviactyl::run_reviactyl" \
+        "AMP (CubeCoders)::run_amp" \
+        "Multicraft::run_multicraft" \
+        "OpenGamePanel::run_ogp"
+}
+
+web_menu() {
+    menu_loop "Web Hosting Panels" "" \
+        "HestiaCP::run_hestia" \
+        "Webmin::run_webmin" \
+        "CyberPanel::run_cyberpanel" \
+        "aaPanel::run_aapanel" \
+        "ISPConfig::run_ispconfig" \
+        "cPanel::run_cpanel" \
+        "Plesk::run_plesk" \
+        "DirectAdmin::run_directadmin" \
+        "CloudPanel::run_cloudpanel" \
+        "1Panel::run_1panel" \
+        "Virtualmin::run_virtualmin" \
+        "Froxlor::run_froxlor" \
+        "YunoHost::run_yunohost"
+}
+
+app_menu() {
+    menu_loop "App & Container Panels" "" \
+        "Coolify::run_coolify" \
+        "Dokploy::run_dokploy" \
+        "Portainer::run_portainer" \
+        "CapRover::run_caprover" \
+        "CasaOS::run_casaos" \
+        "Rancher::run_rancher" \
+        "Dokku::run_dokku" \
+        "Easypanel::run_easypanel" \
+        "Nginx Proxy Manager::run_npm" \
+        "Runtipi::run_runtipi" \
+        "Cockpit::run_cockpit" \
+        "Traefik::run_traefik" \
+        "Uptime Kuma::run_uptimekuma"
+}
+
+vps_menu() {
+    menu_loop "VPS & Billing Panels" "" \
+        "Convoy::run_convoy" \
+        "CtrlPanel::run_ctrlpanel" \
+        "WHMCS::run_whmcs" \
+        "Paymenter::run_paymenter"
+}
+
+all_panels_menu() {
+    menu_loop "All Panels (A-Z)" "" \
+        "1Panel::run_1panel" \
+        "aaPanel::run_aapanel" \
+        "AMP (CubeCoders)::run_amp" \
+        "CapRover::run_caprover" \
+        "CasaOS::run_casaos" \
+        "CloudPanel::run_cloudpanel" \
+        "Cockpit::run_cockpit" \
+        "Convoy::run_convoy" \
+        "Coolify::run_coolify" \
+        "Crafty Controller::run_crafty" \
+        "cPanel::run_cpanel" \
+        "CtrlPanel::run_ctrlpanel" \
+        "CyberPanel::run_cyberpanel" \
+        "DirectAdmin::run_directadmin" \
+        "Dokku::run_dokku" \
+        "Dokploy::run_dokploy" \
+        "Easypanel::run_easypanel" \
+        "Froxlor::run_froxlor" \
+        "HestiaCP::run_hestia" \
+        "ISPConfig::run_ispconfig" \
+        "Jexactyl::run_jexactyl" \
+        "MCSManager::run_mcsmanager" \
+        "Multicraft::run_multicraft" \
+        "Nginx Proxy Manager::run_npm" \
+        "OpenGamePanel::run_ogp" \
+        "Paymenter::run_paymenter" \
+        "Pelican Panel::run_pelican" \
+        "Plesk::run_plesk" \
+        "Portainer::run_portainer" \
+        "Pterodactyl::run_pterodactyl" \
+        "PufferPanel::run_pufferpanel" \
+        "Rancher::run_rancher" \
+        "Reviactyl::run_reviactyl" \
+        "Runtipi::run_runtipi" \
+        "Traefik::run_traefik" \
+        "Uptime Kuma::run_uptimekuma" \
+        "Virtualmin::run_virtualmin" \
+        "Webmin::run_webmin" \
+        "WHMCS::run_whmcs" \
+        "YunoHost::run_yunohost"
+}
+
+hosting_menu() {
+    menu_loop "Hosting Setup" "" \
+        "Search Panels::search_panels" \
+        "Game Server Panels::game_menu" \
+        "Web Hosting Panels::web_menu" \
+        "App & Container Panels::app_menu" \
+        "VPS & Billing Panels::vps_menu" \
+        "All Panels (A-Z)::all_panels_menu"
+}
+
+# ============================================================
+#  TOOLS  (VPS utilities - install / fix / manage)
+# ============================================================
+tool_tailscale() {
+    need_root || return
+    banner "Tailscale"
+    echo -e "  ${AQUA2}Install Tailscale and bring the node up with SSH enabled.${NC}"
+    echo -e "  ${AQUA2}Uses userspace networking so it works on a VPS without /dev/net/tun.${NC}"
+    echo
+    echo -e "  ${WHITE}curl -fsSL https://tailscale.com/install.sh | sh${NC}"
+    echo -e "  ${WHITE}tailscaled &${NC}"
+    echo -e "  ${WHITE}tailscaled --tun=userspace-networking &${NC}"
+    echo -e "  ${WHITE}tailscale up --ssh${NC}"
+    echo
+    confirm "Install and start Tailscale now?" || return
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y curl >/dev/null 2>&1
+    curl -fsSL https://tailscale.com/install.sh | sh
+    echo
+    echo -e "  ${AQUA2}Starting tailscaled...${NC}"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now tailscaled 2>/dev/null
+    fi
+    if ! pgrep -x tailscaled >/dev/null 2>&1; then
+        tailscaled --tun=userspace-networking >/var/log/tailscaled.log 2>&1 &
+        sleep 2
+    fi
+    echo
+    echo -e "  ${AQUA2}Bringing the node up (--ssh)...${NC}"
+    if ! tailscale up --ssh; then
+        echo
+        echo -e "  ${YELLOW}--ssh failed. Retrying with an explicit hostname...${NC}"
+        local hn
+        read -rp "$(echo -e "${AQUA}Hostname [$(hostname)]: ${NC}")" hn
+        hn="${hn:-$(hostname)}"
+        tailscale up --hostname="$hn" --ssh
+    fi
+    echo
+    tailscale status 2>/dev/null || echo -e "  ${YELLOW}tailscale status unavailable.${NC}"
+    pause
+}
+
+tool_cloudflare() {
+    need_root || return
+    banner "Cloudflare Tunnel"
+    echo -e "  ${AQUA2}Install cloudflared (Cloudflare Tunnel client).${NC}"
+    echo
+    confirm "Install cloudflared now?" || return
+    mkdir -p --mode=0755 /usr/share/keyrings
+    curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" > /etc/apt/sources.list.d/cloudflared.list
+    apt-get update -y && apt-get install -y cloudflared
+    if command -v cloudflared >/dev/null 2>&1; then
+        echo
+        echo -e "  ${GREEN}cloudflared installed:${NC} $(cloudflared --version 2>/dev/null)"
+        echo -e "  ${AQUA2}Next:${NC} cloudflared tunnel login   then   cloudflared tunnel create <name>"
+    else
+        echo
+        echo -e "  ${RED}Install failed.${NC}"
+    fi
+    pause
+}
+
+tool_docker() {
+    need_root || return
+    banner "Docker"
+    echo -e "  ${AQUA2}Install Docker + Compose, then apply the common fixes.${NC}"
+    echo
+    confirm "Install / fix Docker now?" || return
+    if ! command -v docker >/dev/null 2>&1; then
+        curl -fsSL https://get.docker.com | sh
+    fi
+    systemctl enable --now docker 2>/dev/null
+    systemctl restart docker 2>/dev/null
+    mkdir -p /etc/docker
+    [ -S /var/run/docker.sock ] && chmod 666 /var/run/docker.sock 2>/dev/null
+    usermod -aG docker "${SUDO_USER:-$USER}" 2>/dev/null
+    echo
+    echo -e "  ${GREEN}Docker:${NC} $(docker --version 2>/dev/null)"
+    docker compose version 2>/dev/null || echo -e "  ${YELLOW}Compose plugin not found.${NC}"
+    echo -e "  ${AQUA2}Log out/in (or run 'newgrp docker') to use docker without sudo.${NC}"
+    pause
+}
+
+tool_fail2ban() {
+    need_root || return
+    banner "Fail2ban"
+    echo -e "  ${AQUA2}Install Fail2ban to protect SSH from brute-force attacks.${NC}"
+    echo
+    confirm "Install and enable Fail2ban now?" || return
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y fail2ban
+    cat > /etc/fail2ban/jail.local <<'EOF'
+[DEFAULT]
+bantime = 1h
+findtime = 10m
+maxretry = 5
+[sshd]
+enabled = true
+EOF
+    systemctl enable --now fail2ban 2>/dev/null
+    systemctl restart fail2ban 2>/dev/null
+    echo
+    echo -e "  ${GREEN}Fail2ban status:${NC}"
+    fail2ban-client status sshd 2>/dev/null || echo -e "  ${YELLOW}Not active yet.${NC}"
+    pause
+}
+
+tool_ufw() {
+    need_root || return
+    banner "UFW Firewall"
+    echo -e "  ${AQUA2}Install UFW, allow SSH, and enable the firewall.${NC}"
+    echo
+    confirm "Install and enable UFW now? (SSH will be allowed)" || return
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y ufw
+    ufw allow OpenSSH 2>/dev/null
+    ufw allow 22/tcp 2>/dev/null
+    ufw --force enable
+    echo
+    ufw status verbose 2>/dev/null
+    pause
+}
+
+tool_swap() {
+    need_root || return
+    banner "Swap Manager"
+    echo -e "  ${AQUA2}Create / enable a swap file (helps low-RAM VPS).${NC}"
+    echo
+    if swapon --show 2>/dev/null | grep -q .; then
+        echo -e "  ${YELLOW}Swap is already active:${NC}"
+        swapon --show
+        pause
         return
+    fi
+    local sz
+    read -rp "$(echo -e "${AQUA}Swap size in GB [2]: ${NC}")" sz
+    sz="${sz:-2}"
+    confirm "Create a ${sz}G swap file at /swapfile?" || return
+    fallocate -l "${sz}G" /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=$((sz*1024))
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    echo
+    echo -e "  ${GREEN}Swap enabled:${NC}"
+    free -h
+    pause
+}
 
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
-    root = unique_path(BACKUP_DIR / f"{clean_name(guild.name)} - {stamp}")
-    root.mkdir(parents=True)
+tool_speedtest() {
+    need_root || return
+    banner "Speedtest"
+    echo -e "  ${AQUA2}Install and run a network speed test.${NC}"
+    echo
+    confirm "Run a speed test now?" || return
+    if ! command -v speedtest >/dev/null 2>&1 && ! command -v speedtest-cli >/dev/null 2>&1; then
+        apt-get update -y >/dev/null 2>&1
+        apt-get install -y speedtest-cli || pip3 install speedtest-cli
+    fi
+    (command -v speedtest-cli >/dev/null 2>&1 && speedtest-cli) || speedtest 2>/dev/null || echo -e "  ${RED}Speedtest failed.${NC}"
+    pause
+}
 
-    total_messages = total_files = 0
-    for channel in channels:
-        print(f"Backing up #{channel.name} ...")
-        try:
-            messages, files = await backup_channel(channel, root, save_files)
-        except discord.Forbidden:
-            print("  Skipped: no access or no Read Message History permission.")
-            continue
+tool_certbot() {
+    need_root || return
+    banner "Certbot (Let's Encrypt SSL)"
+    echo -e "  ${AQUA2}Install Certbot to issue free SSL certificates.${NC}"
+    echo
+    confirm "Install Certbot now?" || return
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y certbot
+    echo
+    echo -e "  ${GREEN}Certbot:${NC} $(certbot --version 2>/dev/null)"
+    echo -e "  ${AQUA2}Issue a cert:${NC} certbot certonly --standalone -d yourdomain.com"
+    pause
+}
 
-        total_messages += messages
-        total_files += files
-        print(f"  {messages} messages, {files} files")
+tool_portainer() {
+    need_root || return
+    banner "Portainer"
+    echo -e "  ${AQUA2}Run Portainer (Docker web UI) on ports 9000 / 9443.${NC}"
+    echo
+    if ! command -v docker >/dev/null 2>&1; then
+        echo -e "  ${RED}Docker is required. Install it from the Tools menu first.${NC}"
+        pause
+        return
+    fi
+    confirm "Deploy Portainer now?" || return
+    docker volume create portainer_data >/dev/null 2>&1
+    docker run -d --name portainer --restart=always \
+        -p 9000:9000 -p 9443:9443 \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -v portainer_data:/data portainer/portainer-ce:latest
+    echo
+    echo -e "  ${GREEN}Portainer started.${NC} Open http://$(server_ip):9000"
+    pause
+}
 
-    zip_path = shutil.make_archive(str(root), "zip", root_dir=str(root))
-    print(f"\nDone: {total_messages} messages, {total_files} files")
-    print(f"Folder: {root}\nZip: {zip_path}")
+tool_sysclean() {
+    need_root || return
+    banner "System Update & Cleanup"
+    echo -e "  ${AQUA2}Update packages and free up disk space.${NC}"
+    echo
+    confirm "Run update + cleanup now?" || return
+    apt-get update -y && apt-get upgrade -y
+    apt-get autoremove -y && apt-get autoclean -y
+    rm -rf /tmp/* 2>/dev/null
+    journalctl --vacuum-time=3d >/dev/null 2>&1
+    echo
+    echo -e "  ${GREEN}Done. Disk usage:${NC}"
+    df -h /
+    pause
+}
+
+tool_backup_manager() {
+    need_root || return
+    local dir="/root/mas-backups"
+    while true; do
+        banner "Backup Manager"
+        echo -e "  ${AQUA2}Panel backups created by the per-panel Server Tools menu.${NC}"
+        echo -e "  ${AQUA2}Location: ${WHITE}$dir${NC}"
+        echo
+        if [ ! -d "$dir" ] || [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then
+            echo -e "  ${YELLOW}No backups yet. Open a panel -> Server Tools -> Backup.${NC}"
+            pause; return
+        fi
+        local i=1 files=() b
+        while IFS= read -r b; do
+            [ -z "$b" ] && continue
+            files+=("$b")
+            echo -e "  \u276f ${AQUA}${i}${NC} $(basename "$b")  ${AQUA2}$(du -h "$b" 2>/dev/null | cut -f1)${NC}"
+            i=$((i+1))
+        done < <(ls -1t "$dir"/*.tar.gz 2>/dev/null)
+        echo
+        echo -e "  \u276f ${AQUA}d${NC} Delete ALL backups"
+        echo -e "  \u276f ${RED}0${NC} Back"
+        echo
+        local c
+        ask c
+        case "$c" in
+            0) return ;;
+            d|D)
+                confirm "Delete ALL backups in $dir?" || continue
+                rm -f "$dir"/*.tar.gz 2>/dev/null
+                echo -e "  ${GREEN}All backups deleted.${NC}"; sleep 1 ;;
+            *)
+                if [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#files[@]} )); then
+                    echo -e "  ${AQUA2}Selected: $(basename "${files[$((c-1))]}")${NC}"
+                    echo -e "  ${AQUA2}Restore is done from inside the panel's Server Tools menu.${NC}"
+                    pause
+                fi ;;
+        esac
+    done
+}
+
+tool_monitor() {
+    need_root || return
+    banner "System Monitor"
+    echo -e "  ${AQUA2}Install and launch btop (a modern resource monitor).${NC}"
+    echo
+    confirm "Install / run btop now?" || return
+    if ! command -v btop >/dev/null 2>&1; then
+        apt-get update -y >/dev/null 2>&1
+        apt-get install -y btop || apt-get install -y htop || { echo -e "  ${RED}Install failed.${NC}"; pause; return; }
+    fi
+    if command -v btop >/dev/null 2>&1; then btop; else htop; fi
+}
+
+tool_nodejs() {
+    need_root || return
+    banner "Node.js & npm"
+    echo -e "  ${AQUA2}Install Node.js LTS (NodeSource) + npm.${NC}"
+    echo
+    confirm "Install Node.js LTS now?" || return
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y ca-certificates curl gnupg >/dev/null 2>&1
+    mkdir -p /etc/apt/keyrings
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg 2>/dev/null
+    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y nodejs
+    echo
+    echo -e "  ${GREEN}Node:${NC} $(node -v 2>/dev/null)  ${GREEN}npm:${NC} $(npm -v 2>/dev/null)"
+    pause
+}
 
 
-async def main():
-    parser = argparse.ArgumentParser(
-        description="Back up Discord servers using your own account (discord.py-self)."
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
+# ============================================================
+#  SSHX SYSTEM
+# ============================================================
+tool_sshx_run() {
+    need_root || return
+    banner "SSHX Run"
+    local dir="/root/mas-sshx"
+    mkdir -p "$dir"
+    local log="$dir/sshx.log"
+    echo -e "  ${AQUA2}Installing sshx...${NC}"
+    echo
+    curl -sSf https://sshx.io/get | sh 2>&1 | tee -a "$log"
+    echo
+    echo -e "  ${AQUA2}Starting sshx... output is shown here and saved to:${NC}"
+    echo -e "  ${WHITE}$log${NC}"
+    echo
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] START sshx session" >> "$dir/sessions.log"
+    sshx 2>&1 | tee -a "$log"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] STOP sshx session" >> "$dir/sessions.log"
+    echo
+    pause
+}
 
-    sub.add_parser("servers", help="List servers your account is in")
+tool_sshx_logs() {
+    need_root || return
+    local dir="/root/mas-sshx"
+    mkdir -p "$dir"
+    while true; do
+        banner "SSHX Logs"
+        echo -e "  ${AQUA2}Saved log: ${WHITE}$dir/sshx.log${NC}"
+        echo -e "  ${AQUA2}Session history: ${WHITE}$dir/sessions.log${NC}"
+        echo
+        local pids=() p
+        while IFS= read -r p; do
+            [[ "$p" =~ ^[0-9]+$ ]] || continue
+            kill -0 "$p" 2>/dev/null && pids+=("$p")
+        done < <(pgrep -x sshx 2>/dev/null)
+        if [ ${#pids[@]} -eq 0 ]; then
+            echo -e "  ${YELLOW}No running sshx sessions.${NC}"
+        else
+            local i=1
+            for p in "${pids[@]}"; do
+                (( i > 100 )) && break
+                echo -e "  \u276f ${AQUA}${i}${NC} PID $p  ${GREEN}RUNNING${NC}"
+                i=$((i+1))
+            done
+        fi
+        echo
+        echo -e "  \u276f ${AQUA}v${NC} View saved sshx log"
+        echo -e "  \u276f ${AQUA}h${NC} View session history"
+        echo -e "  \u276f ${RED}0${NC} Exit"
+        echo
+        local c
+        ask c
+        case "$c" in
+            0) return ;;
+            v|V)
+                if [ -f "$dir/sshx.log" ]; then less "$dir/sshx.log"; else echo -e "  ${YELLOW}No log yet.${NC}"; pause; fi ;;
+            h|H)
+                if [ -f "$dir/sessions.log" ]; then less "$dir/sessions.log"; else echo -e "  ${YELLOW}No history yet.${NC}"; pause; fi ;;
+            *)
+                if [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= ${#pids[@]} )); then
+                    local target="${pids[$((c-1))]}"
+                    confirm "Disable (stop) sshx PID $target?" || continue
+                    kill "$target" 2>/dev/null
+                    sleep 1
+                    kill -0 "$target" 2>/dev/null && kill -9 "$target" 2>/dev/null
+                    echo -e "  ${GREEN}Disabled sshx PID $target.${NC}"
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] DISABLED sshx PID $target" >> "$dir/sessions.log"
+                    sleep 1
+                else
+                    invalid
+                fi ;;
+        esac
+    done
+}
 
-    channels_parser = sub.add_parser("channels", help="List text channels")
-    channels_parser.add_argument("server_id", type=int)
+tool_sshx() {
+    while true; do
+        banner "SSHX System"
+        opt 1 "Sshx run"
+        opt 2 "Sshx Logs"
+        echo -e "  \u276f ${RED}0${NC} Exit"
+        echo
+        local c
+        ask c
+        case "$c" in
+            1) tool_sshx_run ;;
+            2) tool_sshx_logs ;;
+            0) return ;;
+            *) invalid ;;
+        esac
+    done
+}
 
-    backup_parser = sub.add_parser("backup", help="Back up a server")
-    backup_parser.add_argument("server_id", type=int)
-    backup_parser.add_argument("--channel", type=int, help="Only this channel ID")
-    backup_parser.add_argument("--no-files", action="store_true", help="Text only")
+# ============================================================
+#  NORMAL BACKUP
+# ============================================================
+tool_normal_backup() {
+    need_root || return
+    banner "Normal Backup"
+    echo -e "  ${AQUA2}Runs the MAS normal backup script.${NC}"
+    echo -e "  ${WHITE}bash <(curl -sL https://itzmasgaming.github.io/gui/mas-backup)${NC}"
+    echo
+    confirm "Run the normal backup now?" || return
+    bash <(curl -sL https://itzmasgaming.github.io/gui/mas-backup)
+    echo
+    pause
+}
 
-    args = parser.parse_args()
-    load_dotenv(BASE_DIR / ".env")
-    token = os.getenv("DISCORD_TOKEN")
-    if not token:
-        raise SystemExit("DISCORD_TOKEN is missing. Copy .env.example to .env.")
+# ============================================================
+#  DISCORD BACKUP BOT
+# ============================================================
+tool_discord_backup() {
+    need_root || return
+    banner "Discord Backup Bot"
+    echo -e "  ${AQUA2}Runs the MAS Discord Backup Bot (ultra).${NC}"
+    echo -e "  ${WHITE}bash <(curl -sL https://itzmasgaming.github.io/gui/mas-backuper-ultra)${NC}"
+    echo
+    confirm "Run the Discord Backup Bot now?" || return
+    bash <(curl -sL https://itzmasgaming.github.io/gui/mas-backuper-ultra)
+    echo
+    pause
+}
 
-    try:
-        async with discord.Client() as client:
-            await client.login(token)
+tools_menu() {
+    menu_loop "Tools" "VPS utilities - install, fix & manage common server tools." \
+        "SSHX System::tool_sshx" \
+        "Normal Backup::tool_normal_backup" \
+        "Discord Backup Bot::tool_discord_backup" \
+        "Backup Manager::tool_backup_manager" \
+        "System Monitor (btop)::tool_monitor" \
+        "Node.js & npm::tool_nodejs" \
+        "Tailscale (mesh VPN)::tool_tailscale" \
+        "Cloudflare Tunnel::tool_cloudflare" \
+        "Docker::tool_docker" \
+        "Fail2ban (SSH protection)::tool_fail2ban" \
+        "UFW Firewall::tool_ufw" \
+        "Swap Manager::tool_swap" \
+        "Speedtest::tool_speedtest" \
+        "Certbot (Let's Encrypt SSL)::tool_certbot" \
+        "Portainer (Docker UI)::tool_portainer" \
+        "System Update & Cleanup::tool_sysclean" \
+        "${XENTRIES[@]}"
+}
 
-            if args.command == "servers":
-                await list_servers(client)
-            elif args.command == "channels":
-                await list_channels(client, args.server_id)
-            else:
-                await backup_server(
-                    client, args.server_id, args.channel, not args.no_files
-                )
-    except discord.LoginFailure:
-        raise SystemExit("Login failed. Put a valid account token in .env.")
-    except discord.Forbidden:
-        raise SystemExit("Access denied. Check your permissions in that server.")
-    except discord.NotFound:
-        raise SystemExit("Server or channel not found.")
+main_menu() {
+    local c
+    while true; do
+        banner "Main Menu"
+        opt 1 "Hosting Setup"
+        opt 2 "Tools"
+        opt 3 "Modes"
+        echo -e "  \u276f ${RED}0${NC} Exit"
+        echo
+        ask c
+        case "$c" in
+            1) hosting_menu ;;
+            2) tools_menu ;;
+            3) modes_menu ;;
+            0) echo -e "\n${GREEN}Goodbye!${NC}\n"; exit 0 ;;
+            *) invalid ;;
+        esac
+    done
+}
 
+# Install or update masfetch on every start (needs root)
+auto_masfetch() {
+    [ "$(id -u)" = 0 ] && masfetch_install >/dev/null 2>&1
+}
 
-if __name__ == "__main__":
-    asyncio.run(main())
+[ -z "$MAS_NO_RUN" ] && { setup_locale; auto_masfetch; main_menu; }
