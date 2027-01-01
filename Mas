@@ -22,13 +22,13 @@ MENU_VERSION="6.0"
 # Where each Mas_<first5> toolkit is loaded from.
 BASE_URL="${MAS_BASE_URL:-https://raw.githubusercontent.com/itzmasgaming/gui/main}"
 
-# ---------------- COLORS (green theme) ----------------
-AQUA='\033[38;5;28m'      # bright aqua - borders, numbers, prompt
-AQUA2='\033[38;5;28m'     # soft aqua   - subtitles, commands
-WHITE='\033[38;5;34m'
-YELLOW='\033[38;5;34m'
-RED='\033[38;5;28m'
-GREEN='\033[38;5;34m'
+# ---------------- COLORS (aqua theme) ----------------
+AQUA='\033[1;96m'      # bright aqua - borders, numbers, prompt
+AQUA2='\033[0;36m'     # soft aqua   - subtitles, commands
+WHITE='\033[1;37m'
+YELLOW='\033[1;93m'
+RED='\033[1;91m'
+GREEN='\033[1;92m'
 BOLD='\033[1m'
 NC='\033[0m'
 
@@ -102,55 +102,149 @@ pause() {
     read -rp "$(echo -e "${YELLOW}Press ENTER to return to the menu...${NC}")" _
 }
 
-# ---------------- ANIMATION ----------------
-# Turn off with:  MAS_NO_ANIM=1
-animate() { [ -t 1 ] && [ -z "$MAS_NO_ANIM" ]; }
+# Boxed banner. Usage: banner "Subtitle"
+# ---------------- MODES (animation applies to the Main Menu only) ----------------
+MODE_FILE="$HOME/.masgui_mode"
+mode() { cat "$MODE_FILE" 2>/dev/null || echo animation; }
+animate() { [ -t 1 ] && [ "$(mode)" = animation ]; }
+DG='\033[38;5;28m'
 
-# Box opens slowly from the middle (50 columns x 7 rows)
-open_box() {
+typec() {  # row text
+    local i
+    printf '\033[%d;%dH%b' "$1" $(( 2 + (48 - ${#2}) / 2 )) "$DG"
+    for (( i=0; i<${#2}; i++ )); do printf '%s' "${2:i:1}"; sleep 0.06; done
+}
+
+anim_main_banner() {
     local i d r bar
+    clear; printf '\033[?25l'
     bar=$(printf '\u2501%.0s' $(seq 1 48))
     for (( i=1; i<=24; i++ )); do
-        printf '\033[4;%dH%b%s%b' $(( 26 - i )) "$AQUA" "${bar:0:i*2}" "$NC"
-        sleep 0.03
+        printf '\033[4;%dH%b%s' $(( 26 - i )) "$DG" "${bar:0:i*2}"; sleep 0.03
     done
     for d in 1 2 3; do
-        # draw the new edges first, then fill between them, so nothing blinks
-        printf '\033[%d;1H%b\u250f%s\u2513\033[%d;1H\u2517%s\u251b%b' $(( 4 - d )) "$AQUA" "$bar" $(( 4 + d )) "$bar" "$NC"
-        for (( r=5-d; r<=3+d; r++ )); do
-            printf '\033[%d;1H%b\u2503%48s\u2503%b' "$r" "$AQUA" "" "$NC"
-        done
+        printf '\033[%d;1H%b\u250f%s\u2513\033[%d;1H\u2517%s\u251b' $(( 4 - d )) "$DG" "$bar" $(( 4 + d )) "$bar"
+        for (( r=5-d; r<=3+d; r++ )); do printf '\033[%d;1H\u2503%48s\u2503' "$r" ""; done
         sleep 0.18
     done
+    typec 2 "Welcome to M.A.S GUI"
+    typec 3 "◆ MAS GUI ◆"
+    typec 4 "Main Menu"
+    typec 5 "v${MENU_VERSION}"
+    printf '%b\033[9;1H\033[?25h' "$NC"
 }
 
-# Boot text, shown once at startup
-intro() {
-    animate || return 0
-    local i msg
-    clear; printf '\033[?25l'
-    for msg in "> initializing system..." "> loading modules... OK" "> ACCESS GRANTED"; do
-        printf '%b' "$AQUA"
-        for (( i=0; i<${#msg}; i++ )); do printf '%s' "${msg:i:1}"; sleep 0.05; done
-        printf '%b\n' "$NC"; sleep 0.3
-    done
-    printf '\a'
-    if command -v espeak-ng >/dev/null 2>&1; then (espeak-ng "Welcome to M A S G U I" >/dev/null 2>&1 &); fi
-    sleep 1
-    printf '\033[?25h'
+modes_menu() {
+    local c
+    banner "Modes (now: $(mode))"
+    opt 1 "Animation"
+    opt 2 "None"
+    opt "${RED}0${NC}" "Back"
+    echo; ask c
+    case "$c" in
+        1) echo animation > "$MODE_FILE" ;;
+        2) echo none > "$MODE_FILE" ;;
+    esac
 }
 
-# Type text centred inside the box.  typec <row> <text>
-typec() {
-    local row=$1 t=$2 i
-    printf '\033[%d;2H%48s' "$row" ""
-    printf '\033[%d;%dH%b' "$row" $(( 2 + (48 - ${#t}) / 2 )) "$AQUA"
-    for (( i=0; i<${#t}; i++ )); do printf '%s' "${t:i:1}"; sleep 0.06; done
-    printf '%b' "$NC"
+# ---------------- EXTRA TOOLS ----------------
+PX=127.0.0.1:40000
+XTOOLS=(
+"IPv4 Check::curl -4 -sS -m 8 https://api.ipify.org && echo ' <- IPv4 works' || echo 'No direct IPv4'"
+"IPv6 Check::curl -6 -sS -m 8 https://api6.ipify.org && echo ' <- IPv6 works' || echo 'No IPv6'"
+"Get IPv4 via local proxy (WARP)::warp_install"
+"Test IPv4 Proxy::curl -sS -m 10 --socks5-hostname $PX https://api.ipify.org && echo ' <- IPv4 through proxy' || echo 'Proxy not working'"
+"Disconnect IPv4 Proxy::warp-cli disconnect"
+"Install masfetch::masfetch_install"
+"Run masfetch::command -v masfetch >/dev/null && masfetch || echo 'Install masfetch first'"
+"CPU Info::lscpu"
+"Memory Usage::free -h"
+"Disk Usage::df -h"
+"Largest Folders::du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -15"
+"Inode Usage::df -i"
+"Uptime & Load::uptime"
+"OS Info::cat /etc/os-release; uname -r"
+"Virtualization Type::systemd-detect-virt"
+"Top CPU Processes::ps aux --sort=-%cpu | head -12"
+"Top RAM Processes::ps aux --sort=-%mem | head -12"
+"Listening Ports::ss -tulpn"
+"Active Connections::ss -tn state established"
+"Network Interfaces::ip -br addr"
+"Routing Table::ip route; ip -6 route"
+"DNS Check::getent ahosts google.com | head; cat /etc/resolv.conf"
+"Ping Test::ping -c 4 1.1.1.1"
+"Traceroute::tracepath 1.1.1.1"
+"HTTP Header Check::read -rp 'URL: ' u; curl -sSI -m 10 -- \"\$u\""
+"SSL Certificate Check::read -rp 'Domain: ' d; echo | openssl s_client -servername \"\$d\" -connect \"\$d:443\" 2>/dev/null | openssl x509 -noout -subject -issuer -dates"
+"Failed Services::systemctl --failed --no-pager"
+"Running Services::systemctl list-units --type=service --state=running --no-pager"
+"Recent Errors::journalctl -p err -n 30 --no-pager"
+"Recent Logins::last -n 15"
+"Logged-in Users::who"
+"Cron Jobs::crontab -l"
+"Pending Updates::apt list --upgradable 2>/dev/null"
+"Time & Timezone::timedatectl"
+)
+XENTRIES=()
+for i in "${!XTOOLS[@]}"; do
+    eval "xtool_$i() { clear; echo \"== \${XTOOLS[$i]%%::*} ==\"; eval \"\${XTOOLS[$i]#*::}\"; echo; pause; }"
+    XENTRIES+=("${XTOOLS[$i]%%::*}::xtool_$i")
+done
+
+# Proxy mode only: SSH and the normal network routes are not changed
+warp_install() {
+    [ "$(id -u)" = 0 ] || { echo "Run as root."; return; }
+    apt-get update && apt-get install -y curl gpg lsb-release || return
+    curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp.gpg || return
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/cloudflare-client.list
+    apt-get update && apt-get install -y cloudflare-warp || return
+    warp-cli registration new && warp-cli mode proxy && warp-cli connect &&
+        echo "Local SOCKS5 proxy ready: $PX"
 }
 
-# Boxed banner. Usage: banner "Subtitle"
+masfetch_install() {
+    [ "$(id -u)" = 0 ] || { echo "Run as root."; return; }
+    cat > /usr/local/bin/masfetch << 'MF'
+#!/usr/bin/env bash
+export LC_ALL=C
+O=$'\e[38;5;208m'; N=$'\e[0m'
+has() { grep -qw "$1" <<< "$flags"; }
+flags=$(grep -m1 '^flags' /proc/cpuinfo)
+vendor=$(awk -F': ' '/^vendor_id/{print $2; exit}' /proc/cpuinfo)
+claimed=$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)
+if [ "$vendor" = AuthenticAMD ]; then
+    if has avx512f; then fam="AMD Zen 4 or newer (EPYC 9004 / Ryzen 7000+)"
+    elif has sha_ni && has avx2; then fam="AMD Zen to Zen 3 (EPYC 7001-7003 / Ryzen 1000-5000)"
+    else fam="Older AMD, or features hidden by the host"; fi
+elif [ "$vendor" = GenuineIntel ]; then
+    if has amx_tile; then fam="Intel Xeon Sapphire Rapids or newer"
+    elif has avx512f && has sha_ni; then fam="Intel Ice Lake / Rocket Lake class"
+    elif has avx512_vnni; then fam="Intel Xeon Cascade Lake class"
+    elif has avx512f; then fam="Intel Skylake-SP class"
+    elif has avx2 && has sha_ni; then fam="Intel Alder Lake or newer class"
+    elif has avx2; then fam="Intel Haswell to Comet Lake class"
+    else fam="Older Intel, or features hidden by the host"; fi
+else fam="Unknown (not an x86 Intel/AMD CPU)"; fi
+threads=$(nproc)
+bench() { openssl speed -seconds 2 -bytes 16384 "$@" sha256 2>/dev/null | awk 'tolower($1)~/^sha256/{sub(/k$/,"",$NF); print $NF}'; }
+echo "Testing CPU, about 5 seconds..."
+one=$(bench); all=$(bench -multi "$threads")
+cores=$(awk -v a="$all" -v o="$one" 'BEGIN{if(o>0) printf "%.1f", a/o; else print "n/a"}')
+speed=$(awk -v o="$one" 'BEGIN{if(o>0) printf "%.0f MB/s", o/1000; else print "n/a (needs openssl)"}')
+. /etc/os-release 2>/dev/null
+logo=('  __  __    _    ____  ' ' |  \/  |  / \  / ___| ' ' | |\/| | / _ \ \___ \ ' ' | |  | |/ ___ \ ___) |' ' |_|  |_/_/   \_\____/ ')
+info=("$(whoami)@$(hostname)" "OS: ${PRETTY_NAME:-Linux}" "Kernel: $(uname -r)" "Uptime: $(uptime -p 2>/dev/null)"
+"Virtualization: $(systemd-detect-virt 2>/dev/null || true)"
+"CPU (name shown): ${claimed:-unknown}" "Real CPU (estimate): $fam"
+"Threads shown: $threads" "Real core power: $cores (tested)" "Single-core SHA256: $speed"
+"RAM: $(free -h | awk '/^Mem/{print $3" / "$2}')" "Disk: $(df -h / | awk 'NR==2{print $3" / "$2}')")
+for i in "${!info[@]}"; do printf '%s%-26s%s %s\n' "$O" "${logo[i]}" "$N" "${info[i]}"; done
+MF
+    chmod +x /usr/local/bin/masfetch && echo "Installed. Type: masfetch"
+}
+
 banner() {
+    if [ "$1" = "Main Menu" ] && animate; then anim_main_banner; return; fi
     clear
     local width=48 line text left right
     line=$(printf '\u2501%.0s' $(seq 1 "$width"))
@@ -164,19 +258,8 @@ banner() {
         printf '%*s%s%*s' "$left" "" "$text" "$right" ""
     }
 
-    if animate; then
-        printf '\033[?25l'
-        open_box
-        typec 2 "Welcome to M.A.S GUI"; sleep 0.2
-        typec 3 "◆ MAS GUI ◆"; sleep 0.2
-        typec 4 "${1:-Hosting Toolkit}"; sleep 0.2
-        typec 5 "v${MENU_VERSION}"
-        printf '\033[9;1H\033[?25h'
-        return
-    fi
-
     echo -e "${AQUA}${BOLD}\u250f${line}\u2513${NC}"
-    echo -e "${AQUA}${BOLD}\u2503${NC}${AQUA}$(center "Welcome to M.A.S GUI")${NC}${AQUA}${BOLD}\u2503${NC}"
+    echo -e "${AQUA}${BOLD}\u2503${NC}$(center "")${AQUA}${BOLD}\u2503${NC}"
     echo -e "${AQUA}${BOLD}\u2503${NC}${WHITE}${BOLD}$(center "◆ MAS GUI ◆")${NC}${AQUA}${BOLD}\u2503${NC}"
     echo -e "${AQUA}${BOLD}\u2503${NC}${AQUA2}$(center "${1:-Hosting Toolkit}")${NC}${AQUA}${BOLD}\u2503${NC}"
     echo -e "${AQUA}${BOLD}\u2503${NC}${WHITE}$(center "v${MENU_VERSION}")${NC}${AQUA}${BOLD}\u2503${NC}"
@@ -186,10 +269,7 @@ banner() {
 }
 
 # One menu line. Usage: opt <key> <label>
-opt() {
-    animate && sleep 0.2
-    echo -e "  \u276f ${AQUA}$1${NC} $2"
-}
+opt() { echo -e "  \u276f ${AQUA}$1${NC} $2"; }
 
 ask() { read -rp "$(echo -e "${AQUA}${BOLD}Select an option: ${NC}")" "$1"; }
 
@@ -211,7 +291,7 @@ menu_loop() {
         [ -n "$info" ] && echo -e "$info\n"
         i=1
         for a in "${acts[@]}"; do opt "$i" "${a%%::*}"; i=$((i+1)); done
-        opt "${RED}0${NC}" "Back"
+        echo -e "  \u276f ${RED}0${NC} Back"
         echo
         ask c
         if [ "$c" = "0" ]; then return; fi
@@ -411,7 +491,7 @@ search_panels() {
         i=$((i+1))
     fi
 
-    opt "${RED}0${NC}" "Back"
+    echo -e "  \u276f ${RED}0${NC} Back"
     echo
     local c
     ask c
@@ -769,7 +849,7 @@ tool_backup_manager() {
         done < <(ls -1t "$dir"/*.tar.gz 2>/dev/null)
         echo
         echo -e "  \u276f ${AQUA}d${NC} Delete ALL backups"
-        opt "${RED}0${NC}" "Back"
+        echo -e "  \u276f ${RED}0${NC} Back"
         echo
         local c
         ask c
@@ -871,7 +951,7 @@ tool_sshx_logs() {
         echo
         echo -e "  \u276f ${AQUA}v${NC} View saved sshx log"
         echo -e "  \u276f ${AQUA}h${NC} View session history"
-        opt "${RED}0${NC}" "Exit"
+        echo -e "  \u276f ${RED}0${NC} Exit"
         echo
         local c
         ask c
@@ -903,7 +983,7 @@ tool_sshx() {
         banner "SSHX System"
         opt 1 "Sshx run"
         opt 2 "Sshx Logs"
-        opt "${RED}0${NC}" "Exit"
+        echo -e "  \u276f ${RED}0${NC} Exit"
         echo
         local c
         ask c
@@ -963,26 +1043,28 @@ tools_menu() {
         "Speedtest::tool_speedtest" \
         "Certbot (Let's Encrypt SSL)::tool_certbot" \
         "Portainer (Docker UI)::tool_portainer" \
-        "System Update & Cleanup::tool_sysclean"
+        "System Update & Cleanup::tool_sysclean" \
+        "${XENTRIES[@]}"
 }
 
 main_menu() {
     local c
-    trap 'printf "\033[?25h"' EXIT
     while true; do
         banner "Main Menu"
         opt 1 "Hosting Setup"
         opt 2 "Tools"
-        opt "${RED}0${NC}" "Exit"
+        opt 3 "Modes"
+        echo -e "  \u276f ${RED}0${NC} Exit"
         echo
         ask c
         case "$c" in
             1) hosting_menu ;;
             2) tools_menu ;;
+            3) modes_menu ;;
             0) echo -e "\n${GREEN}Goodbye!${NC}\n"; exit 0 ;;
             *) invalid ;;
         esac
     done
 }
 
-[ -z "$MAS_NO_RUN" ] && { setup_locale; intro; main_menu; }
+[ -z "$MAS_NO_RUN" ] && { setup_locale; main_menu; }
