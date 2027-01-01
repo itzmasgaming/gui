@@ -23,12 +23,12 @@ MENU_VERSION="6.0"
 BASE_URL="${MAS_BASE_URL:-https://raw.githubusercontent.com/itzmasgaming/gui/main}"
 
 # ---------------- COLORS (green theme) ----------------
-AQUA='\033[1;92m'      # bright aqua - borders, numbers, prompt
-AQUA2='\033[0;32m'     # soft aqua   - subtitles, commands
-WHITE='\033[1;92m'
-YELLOW='\033[1;92m'
-RED='\033[1;32m'
-GREEN='\033[1;92m'
+AQUA='\033[38;5;28m'      # bright aqua - borders, numbers, prompt
+AQUA2='\033[38;5;28m'     # soft aqua   - subtitles, commands
+WHITE='\033[38;5;34m'
+YELLOW='\033[38;5;34m'
+RED='\033[38;5;28m'
+GREEN='\033[38;5;34m'
 BOLD='\033[1m'
 NC='\033[0m'
 
@@ -106,22 +106,22 @@ pause() {
 # Turn off with:  MAS_NO_ANIM=1
 animate() { [ -t 1 ] && [ -z "$MAS_NO_ANIM" ]; }
 
-# Box opens from the middle (the box is 50 columns x 7 rows)
+# Box opens slowly from the middle (50 columns x 7 rows)
 open_box() {
-    local h d bar
-    for h in 4 10 16 22 28 34 40 48; do
-        bar=$(printf '\u2501%.0s' $(seq 1 "$h"))
-        printf '\033[4;%dH%b%s%b' $(( 2 + (48 - h) / 2 )) "$AQUA" "$bar" "$NC"
-        sleep 0.02
+    local i d r bar
+    bar=$(printf '\u2501%.0s' $(seq 1 48))
+    for (( i=1; i<=24; i++ )); do
+        printf '\033[4;%dH%b%s%b' $(( 26 - i )) "$AQUA" "${bar:0:i*2}" "$NC"
+        sleep 0.03
     done
     for d in 1 2 3; do
-        printf '\033[4;1H\033[2K'
-        printf '\033[%d;1H\033[2K%b\u250f%s\u2513%b' $(( 4 - d )) "$AQUA" "$bar" "$NC"
-        printf '\033[%d;1H\033[2K%b\u2517%s\u251b%b' $(( 4 + d )) "$AQUA" "$bar" "$NC"
-        sleep 0.05
-        (( d < 3 )) && printf '\033[%d;1H\033[2K\033[%d;1H\033[2K' $(( 4 - d )) $(( 4 + d ))
+        # draw the new edges first, then fill between them, so nothing blinks
+        printf '\033[%d;1H%b\u250f%s\u2513\033[%d;1H\u2517%s\u251b%b' $(( 4 - d )) "$AQUA" "$bar" $(( 4 + d )) "$bar" "$NC"
+        for (( r=5-d; r<=3+d; r++ )); do
+            printf '\033[%d;1H%b\u2503%48s\u2503%b' "$r" "$AQUA" "" "$NC"
+        done
+        sleep 0.18
     done
-    printf '\033[H'
 }
 
 # Matrix rain + boot text, shown once at startup
@@ -129,25 +129,22 @@ intro() {
     animate || return 0
     local i j row msg chars='01ABCDEF#$%&<>'
     clear; printf '\033[?25l'
-    for i in $(seq 1 18); do
+    for i in $(seq 1 14); do
         row=""
         for j in $(seq 1 50); do
-            if (( RANDOM % 4 == 0 )); then row+=${chars:RANDOM%${#chars}:1}; else row+=" "; fi
+            if (( RANDOM % 5 == 0 )); then row+=${chars:RANDOM%${#chars}:1}; else row+=" "; fi
         done
-        printf '%b%s%b\n' "$AQUA2" "$row" "$NC"; sleep 0.05
+        printf '%b%s%b\n' "$AQUA2" "$row" "$NC"; sleep 0.12
     done
-    clear
+    sleep 0.5; clear
     for msg in "> initializing system..." "> loading modules... OK" "> ACCESS GRANTED"; do
         printf '%b' "$AQUA"
-        for (( i=0; i<${#msg}; i++ )); do printf '%s' "${msg:i:1}"; sleep 0.02; done
-        printf '%b\n' "$NC"
+        for (( i=0; i<${#msg}; i++ )); do printf '%s' "${msg:i:1}"; sleep 0.05; done
+        printf '%b\n' "$NC"; sleep 0.3
     done
     printf '\a'
     if command -v espeak-ng >/dev/null 2>&1; then (espeak-ng "Welcome to M A S G U I" >/dev/null 2>&1 &); fi
-    sleep 0.6
-    for i in $(seq 1 14); do
-        printf '\033[%d;%dH%b%s%b' $(( RANDOM % 12 + 1 )) $(( RANDOM % 30 + 1 )) "$AQUA2" "#%01<>\$&10#" "$NC"; sleep 0.02
-    done
+    sleep 1
     printf '\033[?25h'
 }
 
@@ -156,21 +153,8 @@ typec() {
     local row=$1 t=$2 i
     printf '\033[%d;2H%48s' "$row" ""
     printf '\033[%d;%dH%b' "$row" $(( 2 + (48 - ${#t}) / 2 )) "$AQUA"
-    for (( i=0; i<${#t}; i++ )); do printf '%s' "${t:i:1}"; sleep 0.015; done
+    for (( i=0; i<${#t}; i++ )); do printf '%s' "${t:i:1}"; sleep 0.06; done
     printf '%b' "$NC"
-}
-
-# Green code rain beside the box
-side_rain() {
-    local r j row chars='01ABCDEF#$%&<>'
-    (( $(tput cols 2>/dev/null || echo 0) >= 76 )) || return 0
-    for r in 1 2 3 4 5 6 7; do
-        row=""
-        for j in $(seq 1 22); do
-            if (( RANDOM % 3 == 0 )); then row+=${chars:RANDOM%${#chars}:1}; else row+=" "; fi
-        done
-        printf '\033[%d;53H%b%s%b' "$r" "$AQUA2" "$row" "$NC"
-    done
 }
 
 # Boxed banner. Usage: banner "Subtitle"
@@ -188,7 +172,17 @@ banner() {
         printf '%*s%s%*s' "$left" "" "$text" "$right" ""
     }
 
-    animate && open_box
+    if animate; then
+        printf '\033[?25l'
+        open_box
+        typec 2 "Welcome to M.A.S GUI"; sleep 0.2
+        typec 3 "◆ MAS GUI ◆"; sleep 0.2
+        typec 4 "${1:-Hosting Toolkit}"; sleep 0.2
+        typec 5 "v${MENU_VERSION}"
+        printf '\033[9;1H\033[?25h'
+        return
+    fi
+
     echo -e "${AQUA}${BOLD}\u250f${line}\u2513${NC}"
     echo -e "${AQUA}${BOLD}\u2503${NC}${AQUA}$(center "Welcome to M.A.S GUI")${NC}${AQUA}${BOLD}\u2503${NC}"
     echo -e "${AQUA}${BOLD}\u2503${NC}${WHITE}${BOLD}$(center "◆ MAS GUI ◆")${NC}${AQUA}${BOLD}\u2503${NC}"
@@ -197,26 +191,11 @@ banner() {
     echo -e "${AQUA}${BOLD}\u2503${NC}$(center "")${AQUA}${BOLD}\u2503${NC}"
     echo -e "${AQUA}${BOLD}\u2517${line}\u251b${NC}"
     echo
-    if animate; then
-        local r
-        printf '\033[?25l'
-        for r in 2 3 4 5; do printf '\033[%d;2H%48s' "$r" ""; done
-        side_rain
-        typec 2 "Welcome to M.A.S GUI"; side_rain
-        typec 3 "◆ MAS GUI ◆";          side_rain
-        typec 4 "${1:-Hosting Toolkit}"; side_rain
-        typec 5 "v${MENU_VERSION}"
-        printf '\033[9;1H\033[?25h'
-    fi
 }
 
 # One menu line. Usage: opt <key> <label>
 opt() {
-    if animate; then
-        local p
-        for p in 12 8 4; do printf '\r\033[2K%*s%b' "$p" "" "\u276f $1 $2"; sleep 0.02; done
-        printf '\r\033[2K'
-    fi
+    animate && sleep 0.2
     echo -e "  \u276f ${AQUA}$1${NC} $2"
 }
 
