@@ -232,13 +232,62 @@ one=$(bench); all=$(bench -multi "$threads")
 cores=$(awk -v a="$all" -v o="$one" 'BEGIN{if(o>0) printf "%.1f", a/o; else print "n/a"}')
 speed=$(awk -v o="$one" 'BEGIN{if(o>0) printf "%.0f MB/s", o/1000; else print "n/a (needs openssl)"}')
 . /etc/os-release 2>/dev/null
-logo=('  __  __    _    ____  ' ' |  \/  |  / \  / ___| ' ' | |\/| | / _ \ \___ \ ' ' | |  | |/ ___ \ ___) |' ' |_|  |_/_/   \_\____/ ')
-info=("$(whoami)@$(hostname)" "OS: ${PRETTY_NAME:-Linux}" "Kernel: $(uname -r)" "Uptime: $(uptime -p 2>/dev/null)"
-"Virtualization: $(systemd-detect-virt 2>/dev/null || true)"
-"CPU (name shown): ${claimed:-unknown}" "Real CPU (estimate): $fam"
-"Threads shown: $threads" "Real core power: $cores (tested)" "Single-core SHA256: $speed"
-"RAM: $(free -h | awk '/^Mem/{print $3" / "$2}')" "Disk: $(df -h / | awk 'NR==2{print $3" / "$2}')")
-for i in "${!info[@]}"; do printf '%s%-26s%s %s\n' "$O" "${logo[i]}" "$N" "${info[i]}"; done
+logo=('███╗   ███╗ █████╗ ███████╗' '████╗ ████║██╔══██╗██╔════╝' '██╔████╔██║███████║███████╗' '██║╚██╔╝██║██╔══██║╚════██║' '██║ ╚═╝ ██║██║  ██║███████║' '╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝')
+shade=(51 45 39 33 63 99)   # aqua fading to purple
+paint() { printf '\e[38;5;%sm%s%s' "${shade[$1]}" "${logo[$1]}" "$N"; }
+A=$'\e[1;96m'
+get() { curl -s -m 4 "$@" 2>/dev/null | head -n1 | tr -cd '[:alnum:] .,:&()_-'; }
+ip4=$(get -4 https://api.ipify.org); ip6=$(get -6 https://api6.ipify.org)
+isp=$(get https://ipinfo.io/org); country=$(get https://ipinfo.io/country)
+local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+gpu=$(lspci 2>/dev/null | grep -iE 'vga|3d controller|display' | head -1 | sed 's/^.*: //')
+pkgs=$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l)
+keys=(); vals=()
+add() { keys+=("$1"); vals+=("$2"); }
+add OS "${PRETTY_NAME:-Linux} $(uname -m)"
+add Kernel "$(uname -r)"
+add Uptime "$(uptime -p 2>/dev/null | sed 's/^up //')"
+add Packages "$pkgs (dpkg)"
+add Shell "${SHELL##*/}"
+add Virt "$(systemd-detect-virt 2>/dev/null || true)"
+add CPU "${claimed:-unknown}"
+add "Real CPU" "$fam (estimate)"
+add Cores "$threads threads, $cores real core power"
+add Speed "$speed (single-core SHA256)"
+add GPU "${gpu:-none detected}"
+add RAM "$(free -h | awk '/^Mem/{print $3" / "$2}')"
+add Swap "$(free -h | awk '/^Swap/{print $3" / "$2}')"
+add Disk "$(df -h / | awk 'NR==2{print $3" / "$2" ("$5")"}')"
+add Load "$(cut -d' ' -f1-3 /proc/loadavg)"
+add "Local IP" "${local_ip:-none}"
+add "Public IPv4" "${ip4:-not available}"
+add "Public IPv6" "${ip6:-not available}"
+add ISP "${isp:-unknown}"
+add Country "${country:-unknown}"
+
+cols=$(tput cols 2>/dev/null || echo 80)
+side=30; (( cols < 75 )) && side=0
+if (( side == 0 )); then for i in "${!logo[@]}"; do paint "$i"; echo; done; fi
+row=0
+line() {  # prints one line next to the logo
+    if (( side )); then
+        if (( row < ${#logo[@]} )); then paint "$row"; printf '   '; else printf '%30s' ''; fi
+    fi
+    printf '%s\n' "$1"; row=$((row+1))
+}
+line "$A$(whoami)$N@$A$(hostname)$N"
+line "------------------------"
+for i in "${!keys[@]}"; do
+    k=${keys[i]}; w=$(( cols - side - ${#k} - 3 )); (( w < 12 )) && w=12
+    first=1
+    while IFS= read -r part || [ -n "$part" ]; do
+        if (( first )); then line "$A$k$N: $part"; first=0
+        else line "$(printf '%*s' $(( ${#k} + 2 )) '')$part"; fi
+    done < <(printf '%s' "${vals[i]}" | fold -s -w "$w")
+done
+while (( row < ${#logo[@]} )); do line ""; done
+blocks=""; for c in 1 2 3 4 5 6 7; do blocks+=$'\e[4'"$c"'m   '; done
+line "$blocks$N"
 MF
     chmod +x /usr/local/bin/masfetch && echo "Installed. Type: masfetch"
 }
@@ -1067,4 +1116,9 @@ main_menu() {
     done
 }
 
-[ -z "$MAS_NO_RUN" ] && { setup_locale; main_menu; }
+# Install or update masfetch on every start (needs root)
+auto_masfetch() {
+    [ "$(id -u)" = 0 ] && masfetch_install >/dev/null 2>&1
+}
+
+[ -z "$MAS_NO_RUN" ] && { setup_locale; auto_masfetch; main_menu; }
