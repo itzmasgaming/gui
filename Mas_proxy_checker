@@ -39,7 +39,7 @@ import tkinter as tk
 
 # ── App identity ─────────────────────────────────────────────────────────────
 APP_NAME    = "MAS Proxy Checker"
-APP_VERSION = "v2.3"
+APP_VERSION = "v2.4"
 AUTHOR      = "ItzMASGaming"
 
 _NOTICE_B64 = (
@@ -1576,6 +1576,8 @@ def save(kind, line):
 def found_working(line):
     save("working", line)
     print(f"\r\033[K\033[92m[WORKING] {line}\033[0m", flush=True)
+    # live push flag for Discord loop
+    results.setdefault("_live_working", []).append(line)
 
 def check_one(pt):
     if stop.is_set():
@@ -1708,7 +1710,7 @@ class Bot(discord.Client):
                 os.remove("owner.txt")
             await self.close()
             return
-        print(f"\033[92mBot online (v2.3). Owner: {user} ({owner_id})\033[0m")
+        print(f"\033[92mBot online (v2.4). Owner: {user} ({owner_id})\033[0m")
         if not running:
             print("\033[93mNo check running. Use /start-checking in Discord.\033[0m")
 
@@ -1923,6 +1925,88 @@ with zipfile.ZipFile("results.zip", "w", zipfile.ZIP_DEFLATED) as z:
 print(f"Saved results.zip  (alive {len(files['alive'])}, dead {len(files['dead'])})")
 __MAS_EOF__
 
+cat > world_gen.py <<'__MAS_EOF__'
+# World Proxy Check — unique random no-port IPs (~1MB), never reuse across rounds
+import os, random, struct, time
+from pathlib import Path
+
+SEEN_FILE = Path("world_seen.bin")
+OUT = Path("proxys.txt")
+TARGET_BYTES = 1_000_000
+ROUND_LOG = Path("world_rounds.log")
+
+def valid_ip(a, b, c, d):
+    if a == 0 or a == 10 or a == 127:
+        return False
+    if a == 169 and b == 254:
+        return False
+    if a == 172 and 16 <= b <= 31:
+        return False
+    if a == 192 and b == 168:
+        return False
+    if a >= 224:
+        return False
+    return True
+
+def load_seen():
+    seen = set()
+    if SEEN_FILE.exists():
+        data = SEEN_FILE.read_bytes()
+        for i in range(0, len(data) - 3, 4):
+            seen.add(struct.unpack(">I", data[i:i+4])[0])
+    return seen
+
+def save_seen_append(ips):
+    with SEEN_FILE.open("ab") as f:
+        for ip in ips:
+            f.write(struct.pack(">I", ip))
+
+def ip_to_int(a, b, c, d):
+    return (a << 24) | (b << 16) | (c << 8) | d
+
+def int_to_ip(n):
+    return f"{(n>>24)&255}.{(n>>16)&255}.{(n>>8)&255}.{n&255}"
+
+def gen_round(target_bytes=TARGET_BYTES):
+    seen = load_seen()
+    lines = []
+    new_ips = []
+    size = 0
+    header = "# World Proxy Check by ItzMASGaming — random no-port IPs (PORT-AIO)\n"
+    size += len(header.encode())
+    attempts = 0
+    max_attempts = target_bytes * 8
+    rng = random.SystemRandom()
+    while size < target_bytes and attempts < max_attempts:
+        attempts += 1
+        a = rng.randint(1, 223)
+        b = rng.randint(0, 255)
+        c = rng.randint(0, 255)
+        d = rng.randint(1, 254)
+        if not valid_ip(a, b, c, d):
+            continue
+        n = ip_to_int(a, b, c, d)
+        if n in seen:
+            continue
+        seen.add(n)
+        new_ips.append(n)
+        line = int_to_ip(n) + "\n"
+        lines.append(line)
+        size += len(line.encode())
+    text = header + "".join(lines)
+    OUT.write_text(text, encoding="utf-8")
+    save_seen_append(new_ips)
+    with ROUND_LOG.open("a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  ips={len(new_ips)}  bytes={size}  total_seen={len(seen)}\n")
+    print(f"Generated {len(new_ips)} unique IPs ({size} bytes) → {OUT}")
+    print(f"Seen total: {len(seen)}  |  log: {ROUND_LOG}")
+    return len(new_ips)
+
+if __name__ == "__main__":
+    gen_round()
+__MAS_EOF__
+
+
 T=300; TO=5; R=0; V=0.1; SITE=discord.com
 
 load_link(){
@@ -1959,6 +2043,38 @@ upload(){
     https://litterbox.catbox.moe/resources/internals/api.php) && echo "Download: $url" || echo "Upload failed"
 }
 
+
+world_check(){
+  local rounds=1 r=1
+  read -rp "How many rounds? [1]: " rounds
+  [[ $rounds =~ ^[1-9][0-9]?$ ]] || rounds=1
+  apply
+  # force turbo-ish for world scan
+  T=${T:-300}; TO=${TO:-5}; R=${R:-0}; V=${V:-0.1}
+  for ((r=1; r<=rounds; r++)); do
+    echo ""
+    echo "══ World Proxy Check — round $r / $rounds ══"
+    .venv/bin/python world_gen.py || return 1
+    # non-interactive PORT-AIO
+    .venv/bin/python - <<'WPY'
+import importlib.util, sys, os
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("pc", "proxy-checker.py")
+pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
+# force port-aio
+proxies = pc.load_port_aio(pc.INPUT_FILE)
+if not proxies:
+    print("No proxies generated"); sys.exit(1)
+proxies = pc.filter_open(proxies)
+working, bad, summary = pc.run_aio(proxies)
+pc.print_summary(summary, len(working), len(bad))
+WPY
+    .venv/bin/python zipit.py || true
+    echo "Round $r done. Working: $(grep -c . working.txt 2>/dev/null || echo 0)"
+  done
+  echo "All $rounds round(s) complete."
+}
+
 while true; do
   .venv/bin/python split.py || true
   P=$'\e[95m'; C=$'\e[96m'; G=$'\e[92m'; Y=$'\e[93m'; R_=$'\e[91m'; D=$'\e[90m'; B=$'\e[1m'; N=$'\e[0m'
@@ -1966,13 +2082,14 @@ while true; do
 
 ${P}${B}╔══════════════════════════════════════════╗
 ║   ⚡ MAS PROXY CHECKER  by ItzMASGaming   ║
-║   version v2.3                           ║
+║   version v2.4                           ║
 ╚══════════════════════════════════════════╝${N}
  ${D}threads${N} ${C}$T${N}  ${D}timeout${N} ${C}${TO}s${N}  ${D}retries${N} ${C}$R${N}  ${D}delay${N} ${C}$V${N}  ${D}site${N} ${C}$SITE${N}
 
  ${G}${B}CHECK${N}
   ${G} 1)${N} Start CLI check
   ${G} 2)${N} Open GUI
+  ${G}17)${N} World proxy check ${D}(gen ~1MB unique IPs → PORT-AIO rounds)${N}
   ${G}14)${N} Remove dead ones fast ${D}(do this first for big lists)${N}
  ${C}${B}PROXIES${N}
   ${C} 3)${N} Load proxies from link
@@ -2006,6 +2123,7 @@ MENU
     11) ask SITE "Domain" '^[A-Za-z0-9.-]+$' ;;
     12) cat working.txt 2>/dev/null || echo "Nothing yet" ;;
     13) upload ;;
+    17) world_check ;;
     14) if .venv/bin/python prefilter.py && [ -s alive.txt ]; then
           cp proxys.txt proxys.backup.txt; mv alive.txt proxys.txt; echo "Done. Old list: proxys.backup.txt"
         else echo "Nothing alive, list unchanged"; fi ;;
