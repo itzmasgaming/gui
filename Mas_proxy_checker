@@ -425,7 +425,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont("Consolas", 13, "bold"),
             text_color="#ffffff", corner_radius=10,
             command=self._toggle)
-        self._run_btn.grid(row=20000, column=0, sticky="ew", padx=16, pady=(4,4))
+        self._run_btn.grid(row=20, column=0, sticky="ew", padx=16, pady=(4,4))
 
         self._stop_btn = ctk.CTkButton(
             sb, text="■  STOP", height=32,
@@ -2192,10 +2192,21 @@ async def upload_results(i: discord.Interaction):
 
 
 @admin("world-check", "World proxy check — unique random IPs, PORT-AIO rounds")
-@app_commands.describe(rounds="How many rounds (no hard cap — big numbers take long)")
-async def world_check(i: discord.Interaction, rounds: app_commands.Range[int, 1, 100000] = 1):
+@app_commands.describe(rounds="How many rounds (soft lock 1_000_000 — huge runs take long)")
+async def world_check(i: discord.Interaction, rounds: int = 1):
     if running:
         await i.response.send_message("A check is already running. /stop-check first.", ephemeral=True)
+        return
+
+    SOFT_LOCK = 1_000_000
+    if rounds < 1:
+        await i.response.send_message("Rounds must be >= 1.", ephemeral=True)
+        return
+    if rounds > SOFT_LOCK:
+        await i.response.send_message(
+            f"Soft lock: max **{SOFT_LOCK:,}** rounds. You asked for `{rounds:,}`.",
+            ephemeral=True,
+        )
         return
 
     # estimate load before confirm
@@ -2224,6 +2235,7 @@ async def world_check(i: discord.Interaction, rounds: app_commands.Range[int, 1,
             f"**Threads:** `{thr}` · timeout `{settings.get('timeout')}`s\n"
             f"**Rough time:** ~`{est_min:.0f}` min (very approximate — depends on open ports)\n\n"
             f"Each round: generate → check → keep working → **delete** spent list.\n"
+            f"Soft lock: `1,000,000`\n\n"
             f"Never repeats IPs (`world_seen.bin`)."
         ),
         color=0xa855f7,
@@ -2356,6 +2368,42 @@ async def _rounds(channel, rounds: int):
             settings["threads"] = prev_threads
             apply_settings()
         running = False
+
+
+@admin("update-bot", "Rewrite bot.py from bot.py.new on disk, then restart process")
+async def update_bot(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    here = Path(__file__).resolve().parent
+    src = here / "bot.py.new"
+    dst = here / "bot.py"
+    if not src.exists():
+        alt = here / "bot.py.updated"
+        if alt.exists():
+            src = alt
+        else:
+            await i.followup.send(
+                "No `bot.py.new` (or `bot.py.updated`) found next to the bot.\n"
+                "Drop the new bot.py as `bot.py.new`, then `/update-bot` again.",
+                ephemeral=True,
+            )
+            return
+    try:
+        data = src.read_text(encoding="utf-8")
+        if "class Bot(discord.Client)" not in data:
+            await i.followup.send("File does not look like a valid bot.py — aborted.", ephemeral=True)
+            return
+        bak = here / f"bot.py.bak.{int(time.time())}"
+        if dst.exists():
+            bak.write_text(dst.read_text(encoding="utf-8"), encoding="utf-8")
+        dst.write_text(data, encoding="utf-8")
+        await i.followup.send(
+            f"Updated `bot.py` from `{src.name}`.\nBackup: `{bak.name}`\nRestarting process…",
+            ephemeral=True,
+        )
+        await asyncio.sleep(1.5)
+        os.execv(sys.executable, [sys.executable, str(dst)])
+    except Exception as e:
+        await i.followup.send(f"Update failed: `{e}`", ephemeral=True)
 
 
 @admin("status", "Quick status + settings + file sizes")
