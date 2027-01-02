@@ -39,7 +39,7 @@ import tkinter as tk
 
 # ── App identity ─────────────────────────────────────────────────────────────
 APP_NAME    = "MAS Proxy Checker"
-APP_VERSION = "v2.2"
+APP_VERSION = "v2.3"
 AUTHOR      = "ItzMASGaming"
 
 _NOTICE_B64 = (
@@ -1589,11 +1589,14 @@ def check_one(pt):
         found_working(f"{pt[2]}:{pt[3]} ({mode.upper()})"); return
     save("dead", pc.proxy_bare(pt))
 
+BOT_THREADS = 100             # more can starve the Discord connection
+
 def run_all():
-    slots = threading.BoundedSemaphore(pc.THREADS * 2)
+    workers = min(pc.THREADS, BOT_THREADS)
+    slots = threading.BoundedSemaphore(workers * 2)
     with open(pc.WORKING_FILE, "w") as good, open(pc.BAD_FILE, "w") as bad:
         files.update(working=good, dead=bad)
-        with ThreadPoolExecutor(pc.THREADS) as pool:
+        with ThreadPoolExecutor(workers) as pool:
             for pt in targets():
                 if stop.is_set():
                     break
@@ -1689,9 +1692,10 @@ class Bot(discord.Client):
         n = 0
         while not self.is_closed():
             try:
-                await self.change_presence(activity=discord.Game(names[n % 2]))
-            except Exception as e:
-                print("Status not changed:", e)
+                if self.is_ready():
+                    await self.change_presence(activity=discord.Game(names[n % 2]))
+            except Exception:
+                pass                # reconnecting; try again next round
             n += 1
             await asyncio.sleep(15)
 
@@ -1704,7 +1708,7 @@ class Bot(discord.Client):
                 os.remove("owner.txt")
             await self.close()
             return
-        print(f"\033[92mBot online (v2.2). Owner: {user} ({owner_id})\033[0m")
+        print(f"\033[92mBot online (v2.3). Owner: {user} ({owner_id})\033[0m")
         if not running:
             print("\033[93mNo check running. Use /start-checking in Discord.\033[0m")
 
@@ -1962,7 +1966,7 @@ while true; do
 
 ${P}${B}╔══════════════════════════════════════════╗
 ║   ⚡ MAS PROXY CHECKER  by ItzMASGaming   ║
-║   version v2.2                           ║
+║   version v2.3                           ║
 ╚══════════════════════════════════════════╝${N}
  ${D}threads${N} ${C}$T${N}  ${D}timeout${N} ${C}${TO}s${N}  ${D}retries${N} ${C}$R${N}  ${D}delay${N} ${C}$V${N}  ${D}site${N} ${C}$SITE${N}
 
