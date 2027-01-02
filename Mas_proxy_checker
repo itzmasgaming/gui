@@ -1626,7 +1626,7 @@ def check_one(pt):
     save("dead", pc.proxy_bare(pt))
 
 
-BOT_THREADS = 100
+BOT_THREADS = 500
 
 
 def run_all():
@@ -2192,70 +2192,170 @@ async def upload_results(i: discord.Interaction):
 
 
 @admin("world-check", "World proxy check — unique random IPs, PORT-AIO rounds")
-@app_commands.describe(rounds="How many rounds (1-20)")
-async def world_check(i: discord.Interaction, rounds: app_commands.Range[int, 1, 20] = 1):
+@app_commands.describe(rounds="How many rounds (no hard cap — big numbers take long)")
+async def world_check(i: discord.Interaction, rounds: app_commands.Range[int, 1, 100000] = 1):
     if running:
         await i.response.send_message("A check is already running. /stop-check first.", ephemeral=True)
         return
-    await i.response.send_message(f"Starting **World Proxy Check** — {rounds} round(s). This can take a while.")
-    channel = i.channel
 
-    async def _rounds():
-        global running, mode, total
-        running = True
-        mode = "port-aio"
-        apply_settings()
-        try:
-            for r in range(1, rounds + 1):
-                if stop.is_set():
-                    await channel.send(f"Stopped at round {r}.")
-                    break
-                await channel.send(f"══ World round **{r}/{rounds}** — generating IPs…")
+    # estimate load before confirm
+    # world_gen targets ~1MB of IP lines (~15 bytes/line) ≈ 65000 IPs/round
+    # PORT_LIST length ≈ 35 ports → open-port prefilter then AIO
+    ips_per_round = 65_000
+    ports_per_ip = 35
+    pairs_per_round = ips_per_round * ports_per_ip
+    total_pairs = pairs_per_round * int(rounds)
+    thr = int(settings.get("threads", 300))
+    # rough: ~50-150 checks/sec after open-port filter (many ports closed)
+    # open-port filter is fast; AIO only on open ones (~1-5% open typical)
+    est_open_frac = 0.03
+    est_checks = int(total_pairs * est_open_frac)
+    est_sec = max(1, est_checks // max(thr // 2, 1))
+    est_min = est_sec / 60
 
-                def gen():
-                    return subprocess.run(
-                        [sys.executable, "world_gen.py"],
-                        capture_output=True,
-                        text=True,
-                        timeout=300,
-                    )
+    embed = discord.Embed(
+        title="World Proxy Check — confirm",
+        description=(
+            f"**Rounds:** `{rounds}`\n"
+            f"**~IPs / round:** `{ips_per_round:,}` (fresh unique, never-repeat)\n"
+            f"**Ports tried / IP:** `{ports_per_ip}`\n"
+            f"**~ip:port pairs / round:** `{pairs_per_round:,}`\n"
+            f"**~total pairs:** `{total_pairs:,}`\n"
+            f"**Threads:** `{thr}` · timeout `{settings.get('timeout')}`s\n"
+            f"**Rough time:** ~`{est_min:.0f}` min (very approximate — depends on open ports)\n\n"
+            f"Each round: generate → check → keep working → **delete** spent list.\n"
+            f"Never repeats IPs (`world_seen.bin`)."
+        ),
+        color=0xa855f7,
+    )
+    embed.set_footer(text="Confirm to start · Cancel to abort")
 
-                gr = await asyncio.to_thread(gen)
-                await channel.send(f"```\n{(gr.stdout or gr.stderr or '')[-600:]}\n```")
+    class Confirm(discord.ui.View):
+        def __init__(self):
+            super().__init__(timeout=120)
+            self.value = None
 
-                # run port-aio via existing machinery
-                results["working"].clear()
-                results["dead"].clear()
-                total = 0
-                stop.clear()
-                starters[channel.id] = channel
-                job = asyncio.create_task(asyncio.to_thread(run_all))
-                # wait with progress
-                while not job.done():
-                    progress()
-                    await asyncio.sleep(5)
-                    await flush(False)
-                    if stop.is_set():
-                        break
-                await job
-                await flush(True)
-                await channel.send(
-                    f"Round {r} done — **{len(results['working'])}** working, "
-                    f"**{len(results['dead'])}** dead."
+        @discord.ui.button(label="Confirm — start", style=discord.ButtonStyle.green)
+        async def ok(self, inter: discord.Interaction, button: discord.ui.Button):
+            if inter.user.id != owner_id:
+                await inter.response.send_message("Owner only.", ephemeral=True)
+                return
+            self.value = True
+            self.stop()
+            await inter.response.edit_message(view=None, content=f"Confirmed. Starting **{rounds}** round(s)…", embed=None)
+            asyncio.create_task(_rounds(inter.channel, int(rounds)))
+
+        @discord.ui.button(label="Cancel", style=discord.ButtonStyle.grey)
+        async def no(self, inter: discord.Interaction, button: discord.ui.Button):
+            if inter.user.id != owner_id:
+                await inter.response.send_message("Owner only.", ephemeral=True)
+                return
+            self.value = False
+            self.stop()
+            await inter.response.edit_message(view=None, content="Cancelled.", embed=None)
+
+    await i.response.send_message(embed=embed, view=Confirm())
+
+async def _rounds(channel, rounds: int):
+    global running, mode, total
+    if running:
+        await channel.send("Already running.")
+        return
+    running = True
+    mode = "port-aio"
+    apply_settings()
+    # world turbo: max workers for this job
+    prev_threads = settings.get("threads")
+    settings["threads"] = max(int(prev_threads or 300), 400)
+    apply_settings()
+    archive = Path("working_archive.txt")
+    try:
+        for r in range(1, rounds + 1):
+            if stop.is_set():
+                await channel.send(f"Stopped at round {r}.")
+                break
+            await channel.send(f"══ World round **{r}/{rounds}** — generating unique IPs…")
+
+            def gen():
+                return subprocess.run(
+                    [sys.executable, "world_gen.py"],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
                 )
+
+            gr = await asyncio.to_thread(gen)
+            out = (gr.stdout or gr.stderr or "")[-600:]
+            await channel.send(f"```\n{out}\n```")
+
+            results["working"].clear()
+            results["dead"].clear()
+            total = 0
+            stop.clear()
+            starters[channel.id] = channel
+            for name in (pc.WORKING_FILE, pc.BAD_FILE, "filtered-dead.txt", "alive.txt"):
                 try:
-                    await asyncio.to_thread(
-                        lambda: subprocess.run([sys.executable, "zipit.py"], capture_output=True)
-                    )
+                    Path(name).unlink(missing_ok=True)
                 except Exception:
                     pass
-            await channel.send(f"All **{rounds}** round(s) complete.")
-        except Exception as e:
-            await channel.send(f"World check error: `{e}`")
-        finally:
-            running = False
 
-    asyncio.create_task(_rounds())
+            job = asyncio.create_task(asyncio.to_thread(run_all))
+            while not job.done():
+                progress()
+                await asyncio.sleep(5)
+                await flush(False)
+                if stop.is_set():
+                    break
+            await job
+            await flush(True)
+
+            round_working = list(results["working"])
+            if round_working:
+                existing = set()
+                if archive.exists():
+                    existing = {
+                        ln.strip()
+                        for ln in archive.read_text(encoding="utf-8", errors="ignore").splitlines()
+                        if ln.strip()
+                    }
+                with archive.open("a", encoding="utf-8") as af:
+                    for line in round_working:
+                        if line not in existing:
+                            af.write(line + "\n")
+                            existing.add(line)
+                Path(pc.WORKING_FILE).write_text(
+                    "\n".join(sorted(existing)) + ("\n" if existing else ""),
+                    encoding="utf-8",
+                )
+
+            for name in (pc.INPUT_FILE, pc.BAD_FILE, "filtered-dead.txt", "alive.txt", "proxys.backup.txt"):
+                try:
+                    Path(name).unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+            await channel.send(
+                f"Round {r} done — **{len(round_working)}** new working, "
+                f"**{len(results['dead'])}** dead (deleted). "
+                f"Archive: **{archive.stat().st_size if archive.exists() else 0}** bytes."
+            )
+            try:
+                await asyncio.to_thread(
+                    lambda: subprocess.run([sys.executable, "zipit.py"], capture_output=True)
+                )
+            except Exception:
+                pass
+        await channel.send(
+            f"All **{rounds}** round(s) complete. "
+            f"Archive `working_archive.txt` · never-repeat `world_seen.bin`."
+        )
+    except Exception as e:
+        await channel.send(f"World check error: `{e}`")
+    finally:
+        if prev_threads is not None:
+            settings["threads"] = prev_threads
+            apply_settings()
+        running = False
 
 
 @admin("status", "Quick status + settings + file sizes")
@@ -2505,32 +2605,59 @@ upload(){
 world_check(){
   local rounds=1 r=1
   read -rp "How many rounds? [1]: " rounds
-  [[ $rounds =~ ^[1-9][0-9]?$ ]] || rounds=1
+  [[ $rounds =~ ^[1-9][0-9]*$ ]] || rounds=1
+  # estimate
+  local ips_per=65000 ports=35
+  local pairs=$((ips_per * ports))
+  local total_pairs=$((pairs * rounds))
+  echo ""
+  echo "  Rounds:            $rounds"
+  echo "  ~IPs / round:      $ips_per  (unique, never-repeat)"
+  echo "  Ports / IP:        $ports"
+  echo "  ~pairs / round:    $pairs"
+  echo "  ~total pairs:      $total_pairs"
+  echo "  Threads:           ${T:-300}  timeout ${TO:-5}s"
+  echo "  After each round:  keep working → delete spent list"
+  echo ""
+  local ok
+  read -rp "  Confirm start? [y/N]: " ok
+  [[ $ok =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
   apply
-  # force turbo-ish for world scan
-  T=${T:-300}; TO=${TO:-5}; R=${R:-0}; V=${V:-0.1}
+  T=${T:-400}; TO=${TO:-5}; R=${R:-0}; V=${V:-0.1}
+  apply
+  touch working_archive.txt
   for ((r=1; r<=rounds; r++)); do
     echo ""
     echo "══ World Proxy Check — round $r / $rounds ══"
     .venv/bin/python world_gen.py || return 1
-    # non-interactive PORT-AIO
     .venv/bin/python - <<'WPY'
 import importlib.util, sys, os
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("pc", "proxy-checker.py")
 pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
-# force port-aio
 proxies = pc.load_port_aio(pc.INPUT_FILE)
 if not proxies:
     print("No proxies generated"); sys.exit(1)
 proxies = pc.filter_open(proxies)
 working, bad, summary = pc.run_aio(proxies)
 pc.print_summary(summary, len(working), len(bad))
+arch = Path("working_archive.txt")
+existing = set()
+if arch.exists():
+    existing = {ln.strip() for ln in arch.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()}
+with arch.open("a", encoding="utf-8") as af:
+    for avg, line, bare in working:
+        if line not in existing:
+            af.write(line + "\n")
+            existing.add(line)
+Path(pc.WORKING_FILE).write_text("\n".join(sorted(existing)) + ("\n" if existing else ""), encoding="utf-8")
 WPY
+    rm -f proxys.txt not-working.txt filtered-dead.txt alive.txt proxys.backup.txt
     .venv/bin/python zipit.py || true
-    echo "Round $r done. Working: $(grep -c . working.txt 2>/dev/null || echo 0)"
+    echo "Round $r done. Working archive lines: $(grep -c . working_archive.txt 2>/dev/null || echo 0)"
   done
-  echo "All $rounds round(s) complete."
+  [ -f working_archive.txt ] && cp working_archive.txt working.txt
+  echo "All $rounds round(s) complete. Never-repeat via world_seen.bin. Archive: working_archive.txt"
 }
 
 while true; do
