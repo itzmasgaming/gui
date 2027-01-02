@@ -39,7 +39,7 @@ import tkinter as tk
 
 # ── App identity ─────────────────────────────────────────────────────────────
 APP_NAME    = "MAS Proxy Checker"
-APP_VERSION = "v2.1"
+APP_VERSION = "v2.2"
 AUTHOR      = "ItzMASGaming"
 
 _NOTICE_B64 = (
@@ -1538,13 +1538,43 @@ starters = {}                  # channels told when a /start-checking run ends
 stop = threading.Event()
 mode = "port-aio"
 
-def load():
-    if mode == "port-aio":
-        return pc.load_port_aio(pc.INPUT_FILE)
-    return pc.load_proxies(pc.INPUT_FILE, force_scheme=None if mode == "aio" else mode)
+files = {}
+write_lock = threading.Lock()
+
+def targets():
+    """Yields proxies one by one; proxys.txt is never held in memory."""
+    with open(pc.INPUT_FILE, errors="ignore") as f:
+        for raw in f:
+            line = pc.strip_type(raw)
+            if not line or line.startswith("#"):
+                continue
+            if mode == "port-aio" and pc.BARE_IP.match(line):
+                lines = [f"{line.rstrip('/')}:{p}" for p in pc.PORT_LIST]
+            else:
+                lines = [line]
+            for x in lines:
+                pt = pc.normalise(x, None if mode in ("aio", "port-aio") else mode)
+                if pt:
+                    yield pt
+
+def count():
+    """Fast estimate of how many checks there will be (no parsing)."""
+    n = 0
+    with open(pc.INPUT_FILE, errors="ignore") as f:
+        for raw in f:
+            line = pc.strip_type(raw)
+            if line and not line.startswith("#"):
+                n += len(pc.PORT_LIST) if mode == "port-aio" and pc.BARE_IP.match(line) else 1
+    return n
+
+def save(kind, line):
+    with write_lock:
+        results[kind].append(line)
+        files[kind].write(line + "\n")
+        files[kind].flush()
 
 def found_working(line):
-    results["working"].append(line)
+    save("working", line)
     print(f"\r\033[K\033[92m[WORKING] {line}\033[0m", flush=True)
 
 def check_one(pt):
@@ -1557,15 +1587,21 @@ def check_one(pt):
                 found_working(pc.aio_line(found, scheme)); return
     elif pc.check(pt)[1]:
         found_working(f"{pt[2]}:{pt[3]} ({mode.upper()})"); return
-    results["dead"].append(pc.proxy_bare(pt))
+    save("dead", pc.proxy_bare(pt))
 
-def run_all(proxies):
-    with ThreadPoolExecutor(pc.THREADS) as pool:
-        list(pool.map(check_one, proxies))
-    for kind, path in (("working", pc.WORKING_FILE), ("dead", pc.BAD_FILE)):
-        with open(path, "w") as f:
-            f.write("".join(x + "\n" for x in results[kind]))
-    subprocess.run([sys.executable, "split.py"])
+def run_all():
+    slots = threading.BoundedSemaphore(pc.THREADS * 2)
+    with open(pc.WORKING_FILE, "w") as good, open(pc.BAD_FILE, "w") as bad:
+        files.update(working=good, dead=bad)
+        with ThreadPoolExecutor(pc.THREADS) as pool:
+            for pt in targets():
+                if stop.is_set():
+                    break
+                slots.acquire()
+                pool.submit(check_one, pt).add_done_callback(lambda _: slots.release())
+
+def split():
+    subprocess.run([sys.executable, "split.py"], stdout=subprocess.DEVNULL)
 
 async def send(channel, kind, lines):
     title = f"**{len(lines)} {'working' if kind == 'working' else 'not working'}**"
@@ -1598,15 +1634,20 @@ async def run_check():
     global running, total
     try:
         print(f"\n\033[93m[STARTING] {mode.upper()} check, loading proxys.txt...\033[0m", flush=True)
-        proxies = await asyncio.to_thread(load)
-        total = len(proxies)
+        await asyncio.to_thread(split)
+        total = await asyncio.to_thread(count)
         print(f"\033[92m[STARTED] {total} to check\033[0m", flush=True)
-        job = asyncio.create_task(asyncio.to_thread(run_all, proxies))
+        job = asyncio.create_task(asyncio.to_thread(run_all))
+        ticks = 0
         while not job.done():
             progress()
             await asyncio.sleep(3)
             await flush(False)
+            ticks += 1
+            if ticks % 20 == 0:      # refresh parts about every minute
+                await asyncio.to_thread(split)
         await job
+        await asyncio.to_thread(split)
         progress()
         word = "STOPPED" if stop.is_set() else "FINISHED"
         print(f"\n\033[95m[{word}] {len(results['working'])} working, {len(results['dead'])} not working\033[0m", flush=True)
@@ -1615,7 +1656,7 @@ async def run_check():
         channels.update(starters)
         for channel in channels.values():
             await channel.send(f"Check finished: {len(results['working'])} working, {len(results['dead'])} not working.")
-    except BaseException as e:      # load_port_aio exits if the file is missing
+    except BaseException as e:
         print("\n\033[91mCheck failed:", repr(e), "\033[0m")
     finally:
         subs.clear()
@@ -1640,6 +1681,19 @@ class OwnerTree(app_commands.CommandTree):
 class Bot(discord.Client):
     async def setup_hook(self):
         await tree.sync()
+        self.status_task = asyncio.create_task(self.rotate_status())
+
+    async def rotate_status(self):
+        await self.wait_until_ready()
+        names = ("with Discord", "with my wifi")
+        n = 0
+        while not self.is_closed():
+            try:
+                await self.change_presence(activity=discord.Game(names[n % 2]))
+            except Exception as e:
+                print("Status not changed:", e)
+            n += 1
+            await asyncio.sleep(15)
 
     async def on_ready(self):
         try:
@@ -1650,7 +1704,7 @@ class Bot(discord.Client):
                 os.remove("owner.txt")
             await self.close()
             return
-        print(f"\033[92mBot online (menu version). Owner: {user} ({owner_id})\033[0m")
+        print(f"\033[92mBot online (v2.2). Owner: {user} ({owner_id})\033[0m")
         if not running:
             print("\033[93mNo check running. Use /start-checking in Discord.\033[0m")
 
@@ -1908,6 +1962,7 @@ while true; do
 
 ${P}${B}╔══════════════════════════════════════════╗
 ║   ⚡ MAS PROXY CHECKER  by ItzMASGaming   ║
+║   version v2.2                           ║
 ╚══════════════════════════════════════════╝${N}
  ${D}threads${N} ${C}$T${N}  ${D}timeout${N} ${C}${TO}s${N}  ${D}retries${N} ${C}$R${N}  ${D}delay${N} ${C}$V${N}  ${D}site${N} ${C}$SITE${N}
 
