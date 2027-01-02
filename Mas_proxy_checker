@@ -425,7 +425,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont("Consolas", 13, "bold"),
             text_color="#ffffff", corner_radius=10,
             command=self._toggle)
-        self._run_btn.grid(row=20, column=0, sticky="ew", padx=16, pady=(4,4))
+        self._run_btn.grid(row=20000, column=0, sticky="ew", padx=16, pady=(4,4))
 
         self._stop_btn = ctk.CTkButton(
             sb, text="■  STOP", height=32,
