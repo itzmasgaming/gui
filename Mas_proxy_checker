@@ -1545,7 +1545,7 @@ def load():
 
 def found_working(line):
     results["working"].append(line)
-    print(f"\r\033[K[WORKING] {line}", flush=True)
+    print(f"\r\033[K\033[92m[WORKING] {line}\033[0m", flush=True)
 
 def check_one(pt):
     if stop.is_set():
@@ -1592,15 +1592,15 @@ async def flush(done):
 
 def progress():
     good, dead = len(results["working"]), len(results["dead"])
-    print(f"\r\033[KChecking {good + dead}/{total} | working {good} | dead {dead}", end="", flush=True)
+    print(f"\r\033[K\033[96mChecking {good + dead}/{total}\033[0m | \033[92mworking {good}\033[0m | \033[91mdead {dead}\033[0m", end="", flush=True)
 
 async def run_check():
     global running, total
     try:
-        print(f"\n[STARTING] {mode.upper()} check, loading proxys.txt...", flush=True)
+        print(f"\n\033[93m[STARTING] {mode.upper()} check, loading proxys.txt...\033[0m", flush=True)
         proxies = await asyncio.to_thread(load)
         total = len(proxies)
-        print(f"[STARTED] {total} to check", flush=True)
+        print(f"\033[92m[STARTED] {total} to check\033[0m", flush=True)
         job = asyncio.create_task(asyncio.to_thread(run_all, proxies))
         while not job.done():
             progress()
@@ -1609,14 +1609,14 @@ async def run_check():
         await job
         progress()
         word = "STOPPED" if stop.is_set() else "FINISHED"
-        print(f"\n[{word}] {len(results['working'])} working, {len(results['dead'])} not working", flush=True)
+        print(f"\n\033[95m[{word}] {len(results['working'])} working, {len(results['dead'])} not working\033[0m", flush=True)
         await flush(True)
         channels = {s[0].id: s[0] for s in subs}
         channels.update(starters)
         for channel in channels.values():
             await channel.send(f"Check finished: {len(results['working'])} working, {len(results['dead'])} not working.")
     except BaseException as e:      # load_port_aio exits if the file is missing
-        print("\nCheck failed:", repr(e))
+        print("\n\033[91mCheck failed:", repr(e), "\033[0m")
     finally:
         subs.clear()
         starters.clear()
@@ -1650,9 +1650,9 @@ class Bot(discord.Client):
                 os.remove("owner.txt")
             await self.close()
             return
-        print(f"Bot online (menu version). Owner: {user} ({owner_id})")
+        print(f"\033[92mBot online (menu version). Owner: {user} ({owner_id})\033[0m")
         if not running:
-            print("No check running. Use /start-checking in Discord.")
+            print("\033[93mNo check running. Use /start-checking in Discord.\033[0m")
 
 client = Bot(intents=discord.Intents.default())
 tree = OwnerTree(client)
@@ -1903,23 +1903,36 @@ upload(){
 
 while true; do
   .venv/bin/python split.py || true
+  P=$'\e[95m'; C=$'\e[96m'; G=$'\e[92m'; Y=$'\e[93m'; R_=$'\e[91m'; D=$'\e[90m'; B=$'\e[1m'; N=$'\e[0m'
   cat <<MENU
 
-== MAS Proxy Checker == (threads $T | timeout ${TO}s | retries $R | delay $V | site $SITE)
- 1) Start CLI check        7) Threads
- 2) Open GUI               8) Timeout
- 3) Load proxies from link 9) Retries
- 4) Edit proxies (nano)   10) Verify delay
- 5) Preset: Turbo         11) Test site
- 6) Preset: Careful       12) Show working proxies
-                          13) Upload results
-                           14) Remove dead ones fast (do this first for big lists)
-                          15) Discord bot
-                          16) Change bot owner ID
-  0) Exit
- Zip: $DIR/results.zip
+${P}${B}╔══════════════════════════════════════════╗
+║   ⚡ MAS PROXY CHECKER  by ItzMASGaming   ║
+╚══════════════════════════════════════════╝${N}
+ ${D}threads${N} ${C}$T${N}  ${D}timeout${N} ${C}${TO}s${N}  ${D}retries${N} ${C}$R${N}  ${D}delay${N} ${C}$V${N}  ${D}site${N} ${C}$SITE${N}
+
+ ${G}${B}CHECK${N}
+  ${G} 1)${N} Start CLI check
+  ${G} 2)${N} Open GUI
+  ${G}14)${N} Remove dead ones fast ${D}(do this first for big lists)${N}
+ ${C}${B}PROXIES${N}
+  ${C} 3)${N} Load proxies from link
+  ${C} 4)${N} Edit proxies (nano)
+  ${C}12)${N} Show working proxies
+  ${C}13)${N} Upload results
+ ${Y}${B}SETTINGS${N}
+  ${Y} 5)${N} Preset: Turbo          ${Y} 9)${N} Retries
+  ${Y} 6)${N} Preset: Careful        ${Y}10)${N} Verify delay
+  ${Y} 7)${N} Threads                ${Y}11)${N} Test site
+  ${Y} 8)${N} Timeout
+ ${P}${B}DISCORD${N}
+  ${P}15)${N} Discord bot
+  ${P}16)${N} Change bot owner ID
+
+  ${R_} 0)${N} Exit
+ ${D}Zip: $DIR/results.zip${N}
 MENU
-  read -rp "> " c || break
+  read -rp "${G}${B}> ${N}" c || break
   case $c in
     1) apply; if .venv/bin/python proxy-checker.py; then .venv/bin/python zipit.py; fi ;;
     2) .venv/bin/python gui.py || echo "GUI needs a desktop" ;;
